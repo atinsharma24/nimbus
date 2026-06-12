@@ -1,101 +1,223 @@
-import Image from "next/image";
+'use client';
+
+import { useState, useCallback, useEffect, useRef } from 'react';
+import { LayoutDashboard, MessageSquare, BarChart2, FolderOpen, X } from 'lucide-react';
+import { TooltipProvider } from './components/ui/tooltip';
+import { UploadZone } from './components/upload-zone';
+import { DocumentList } from './components/document-list';
+import { ChatWindow } from './components/chat-window';
+import { ConversationList } from './components/conversation-list';
+import { CollectionPicker } from './components/collection-picker';
+import { AnalyticsPanel } from './components/analytics-panel';
+import { ThemeToggle } from './components/theme-toggle';
+import { CommandPalette } from './components/command-palette';
+
+type RightPanelTab = 'chat' | 'analytics';
 
 export default function Home() {
-  return (
-    <div className="grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20 font-[family-name:var(--font-geist-sans)]">
-      <main className="flex flex-col gap-8 row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="https://nextjs.org/icons/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="list-inside list-decimal text-sm text-center sm:text-left font-[family-name:var(--font-geist-mono)]">
-          <li className="mb-2">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] px-1 py-0.5 rounded font-semibold">
-              app/page.tsx
-            </code>
-            .
-          </li>
-          <li>Save and see your changes instantly.</li>
-        </ol>
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const [rightTab, setRightTab] = useState<RightPanelTab>('chat');
+  const [refreshConversations, setRefreshConversations] = useState(0);
+  const [refreshDocuments, setRefreshDocuments] = useState(0);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const uploadTriggerRef = useRef<HTMLButtonElement>(null);
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+  // ⌘K / Ctrl+K global keyboard shortcut
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        setCommandOpen((v) => !v);
+      }
+    };
+    document.addEventListener('keydown', down);
+    return () => document.removeEventListener('keydown', down);
+  }, []);
+
+  const handleConversationCreated = useCallback((id: string) => {
+    setActiveConversationId(id);
+    setRefreshConversations((n) => n + 1);
+  }, []);
+
+  const handleSelectConversation = useCallback((id: string) => {
+    setActiveConversationId(id);
+    setRightTab('chat');
+  }, []);
+
+  const handleNewChat = useCallback(() => {
+    setActiveConversationId(null);
+    setRightTab('chat');
+  }, []);
+
+  const handleUploadTrigger = useCallback(() => {
+    uploadTriggerRef.current?.click();
+  }, []);
+
+  return (
+    <TooltipProvider>
+      <div className="flex h-screen w-screen overflow-hidden bg-[var(--color-bg)]">
+        {/* ⌘K Command Palette */}
+        <CommandPalette
+          open={commandOpen}
+          onOpenChange={setCommandOpen}
+          onNewChat={handleNewChat}
+          onSwitchTab={(tab) => { setRightTab(tab); setCommandOpen(false); }}
+          onUpload={handleUploadTrigger}
+        />
+
+        {/* ── Left sidebar ── */}
+        <aside className="flex w-[288px] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]">
+          {/* Branding */}
+          <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3 shrink-0">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--color-accent)] text-white">
+                <LayoutDashboard className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-bold tracking-tight text-[var(--color-text)]">Nimbus</span>
+                  <span className="rounded-full bg-[var(--color-accent-dim)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-accent)] uppercase tracking-wider">
+                    RAG
+                  </span>
+                </div>
+                <p className="text-[10px] text-[var(--color-text-muted)] leading-none mt-0.5">AI Document Workspace</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1">
+              <ThemeToggle />
+            </div>
+          </div>
+
+          {/* ⌘K hint */}
+          <button
+            onClick={() => setCommandOpen(true)}
+            className="mx-3 mt-3 shrink-0 flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2 text-xs text-[var(--color-text-muted)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-text)]"
           >
-            <Image
-              className="dark:invert"
-              src="https://nextjs.org/icons/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:min-w-44"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
-        </div>
-      </main>
-      <footer className="row-start-3 flex gap-6 flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="https://nextjs.org/icons/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="https://nextjs.org/icons/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="https://nextjs.org/icons/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
+            <span className="flex-1 text-left">Search commands…</span>
+            <kbd className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-0.5 text-[9px] font-mono">⌘K</kbd>
+          </button>
+
+          {/* Scrollable content */}
+          <div className="flex flex-col flex-1 overflow-y-auto mt-3">
+            {/* Conversations */}
+            <div className="border-b border-[var(--color-border)] px-3 pb-4 shrink-0">
+              <SectionHeader icon={<MessageSquare className="h-3 w-3" />} title="Conversations" />
+              <ConversationList
+                activeId={activeConversationId}
+                onSelect={handleSelectConversation}
+                onNewChat={handleNewChat}
+                refreshTrigger={refreshConversations}
+              />
+            </div>
+
+            {/* Collections */}
+            <div className="border-b border-[var(--color-border)] px-3 py-4 shrink-0">
+              <SectionHeader icon={<FolderOpen className="h-3 w-3" />} title="Collections" />
+              <p className="mb-2 text-[10px] text-[var(--color-text-muted)]">
+                Scope retrieval to a document collection
+              </p>
+              <CollectionPicker activeId={activeCollectionId} onSelect={setActiveCollectionId} />
+            </div>
+
+            {/* Upload */}
+            <div className="border-b border-[var(--color-border)] px-3 py-4 shrink-0">
+              <SectionHeader title="Upload" />
+              {/* Hidden trigger ref for command palette */}
+              <button ref={uploadTriggerRef} className="sr-only" tabIndex={-1} />
+              <UploadZone onUploadComplete={() => setRefreshDocuments((n) => n + 1)} />
+            </div>
+
+            {/* Documents */}
+            <div className="flex-1 px-3 py-4 min-h-0">
+              <SectionHeader title="Documents" />
+              <DocumentList refreshTrigger={refreshDocuments} />
+            </div>
+          </div>
+        </aside>
+
+        {/* ── Right panel ── */}
+        <main className="flex flex-1 flex-col overflow-hidden bg-[var(--color-bg)]">
+          {/* Tab bar */}
+          <div className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 shrink-0">
+            <div className="flex">
+              <TabButton
+                active={rightTab === 'chat'}
+                icon={<MessageSquare className="h-3.5 w-3.5" />}
+                label="Chat"
+                onClick={() => setRightTab('chat')}
+              />
+              <TabButton
+                active={rightTab === 'analytics'}
+                icon={<BarChart2 className="h-3.5 w-3.5" />}
+                label="Analytics"
+                onClick={() => setRightTab('analytics')}
+              />
+            </div>
+
+            {activeCollectionId && rightTab === 'chat' && (
+              <div className="flex items-center gap-1.5 rounded-full border border-[var(--color-accent-dim)] bg-[var(--color-accent-dim)] px-2.5 py-1 text-xs text-[var(--color-accent)]">
+                <FolderOpen className="h-3 w-3" />
+                <span>Scoped to collection</span>
+                <button
+                  onClick={() => setActiveCollectionId(null)}
+                  className="ml-0.5 rounded-full p-0.5 hover:bg-[var(--color-accent)] hover:text-white transition-colors"
+                  title="Clear collection scope"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-1 flex-col overflow-hidden">
+            {rightTab === 'chat' ? (
+              <ChatWindow
+                conversationId={activeConversationId}
+                onConversationCreated={handleConversationCreated}
+                collectionId={activeCollectionId}
+              />
+            ) : (
+              <AnalyticsPanel />
+            )}
+          </div>
+        </main>
+      </div>
+    </TooltipProvider>
+  );
+}
+
+function SectionHeader({ title, icon }: { title: string; icon?: React.ReactNode }) {
+  return (
+    <h2 className="mb-2.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-widest text-[var(--color-text-muted)]">
+      {icon}
+      {title}
+    </h2>
+  );
+}
+
+function TabButton({
+  active,
+  icon,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-1.5 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
+        active
+          ? 'border-[var(--color-accent)] text-[var(--color-accent)]'
+          : 'border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
   );
 }
