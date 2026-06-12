@@ -1,47 +1,58 @@
 /**
  * @module client
- * @description Drizzle ORM client — singleton database connection pool.
+ * @description Drizzle ORM client — lazily-initialized singleton connection pool.
  *
- * PATTERN: Singleton — one connection pool shared across all requests.
- * [INTERVIEW ANCHOR] PostgreSQL default max_connections = 100.
- * A new connection per request exhausts this under load. A pool reuses connections.
+ * PATTERN: Lazy Singleton via Proxy — the connection pool is not created until the
+ * first actual database call. This prevents module-load-time failures during
+ * Next.js `next build`, which evaluates every route module without DATABASE_URL set.
  *
- * We import env directly (not from the barrel) to avoid edge runtime issues.
+ * [INTERVIEW ANCHOR] Singleton via globalThis — one pool shared across all requests.
+ * PostgreSQL defaults to max_connections = 100. A new connection per request exhausts
+ * this under load. Storing the pool on globalThis survives Next.js HMR hot-reloads
+ * in development (webpack re-evaluates modules on each edit, which would otherwise
+ * create a new pool on every save and exhaust the connection limit within minutes).
+ *
+ * [INTERVIEW ANCHOR] Proxy-based lazy init — the Proxy intercepts all property reads
+ * and delegates them to the real Drizzle instance, creating it on the very first access.
+ * The build step imports the module but never reads a property, so createClient() is
+ * never called and DATABASE_URL is never checked. The connection is created only when
+ * the first real query runs at server startup time.
  */
 
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
 
-// The connection string comes from the validated env — never hardcoded
-// We defer env import to call time so this module is safe to import in tests
-function createClient() {
-  // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-  const connectionString = process.env['DATABASE_URL']!;
+type DrizzleDb = ReturnType<typeof drizzle<typeof schema>>;
+
+function createClient(): DrizzleDb {
+  const connectionString = process.env['DATABASE_URL'];
 
   if (!connectionString) {
     throw new Error(
-      '[nimbus/db] DATABASE_URL is not set. Copy .env.example → .env.local and fill in the value.'
+      '[nimbus/db] DATABASE_URL is not set. Copy .env.example → .env.local and fill in the value.',
     );
   }
 
-  // prepare: false required for pgvector parameterized queries; max: 10 for the pool
+  // prepare: false required for pgvector parameterized queries; max: 10 caps the pool
   const pool = postgres(connectionString, { prepare: false, max: 10 });
-
   return drizzle(pool, { schema });
 }
 
-// PATTERN: Singleton via globalThis — survives Next.js hot-reload cycles in development.
-// [INTERVIEW ANCHOR] globalThis is the universal global object across Node.js environments.
-// Storing the DB client here prevents connection pool exhaustion (max_connections = 100)
-// during webpack HMR. In production there are no hot reloads, so this guard is a no-op.
-const globalForDb = globalThis as unknown as { _nimbusDb?: ReturnType<typeof createClient> };
+// Singleton container — shared across hot-reload cycles in development
+const globalForDb = globalThis as unknown as { _nimbusDb?: DrizzleDb };
 
-export const db = globalForDb._nimbusDb ?? createClient();
-
-if (process.env['NODE_ENV'] !== 'production') {
-  globalForDb._nimbusDb = db;
-}
+// [INTERVIEW ANCHOR] Proxy defers createClient() until the first property access.
+// `next build` imports this module but never reads db.query / db.insert / etc., so
+// the throw inside createClient() is never triggered during the build phase.
+export const db = new Proxy({} as DrizzleDb, {
+  get(_target, prop, receiver) {
+    if (!globalForDb._nimbusDb) {
+      globalForDb._nimbusDb = createClient();
+    }
+    return Reflect.get(globalForDb._nimbusDb, prop, receiver);
+  },
+});
 
 // Re-export schema for convenience — callers import from '@nimbus/db' only
 export * from './schema';
