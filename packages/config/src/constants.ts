@@ -30,6 +30,14 @@ export const CHUNK_OVERLAP = 64;     // tokens
 // LLM
 // =============================================================
 export const GROQ_CHAT_MODEL = 'llama-3.3-70b-versatile';
+export const ANTHROPIC_CHAT_MODEL = 'claude-sonnet-4-6';
+
+/**
+ * Active LLM provider for generation.
+ * Embeddings always use OpenAI — Anthropic has no embedding API.
+ * Override via AI_PROVIDER env var: 'groq' | 'anthropic'
+ */
+export const AI_PROVIDER = (process.env['AI_PROVIDER'] ?? 'groq') as 'groq' | 'anthropic';
 
 // =============================================================
 // Retrieval

@@ -75,6 +75,12 @@ export interface Chunk {
    * [INTERVIEW ANCHOR] This is an L2-normalized float array used for cosine similarity search.
    */
   embedding?: number[];
+  /**
+   * FK to a parent chunk with a larger context window (SEL-144 Parent-Child Retrieval).
+   * Set only on child chunks produced by ParentChildChunker.
+   * When present, the pipeline replaces this chunk with its parent before LLM generation.
+   */
+  parentChunkId?: string | null;
 }
 
 /** Query from the user, enriched after the QueryEmbedder stage */
@@ -91,4 +97,46 @@ export interface RetrievedChunk extends Chunk {
    * [INTERVIEW ANCHOR] Cosine similarity = dot product of unit vectors.
    */
   score: number;
+}
+
+// =============================================================
+// Citation types — Day 10 (SEL-138): Source Citations
+// Surfaces which documents contributed to each answer.
+// =============================================================
+
+/**
+ * One cited source — attached to an assistant response to show provenance.
+ * The pipeline appends these as a terminal SSE event after [DONE].
+ *
+ * [INTERVIEW ANCHOR] Citations close the explainability gap in RAG.
+ * Users can verify answers against source documents, and the UI can
+ * link directly to the originating file.
+ */
+export interface CitationSource {
+  documentId: string;
+  /** Human-readable filename (e.g., "q4-report.pdf") */
+  filename: string;
+  /** 0-based chunk position within the document — used for deep-link rendering */
+  chunkIndex: number;
+  /** Reranked similarity score — higher = more relevant */
+  score: number;
+}
+
+// =============================================================
+// Conversation types — Day 11 (SEL-139): Conversation History
+// Enables multi-turn chat by persisting prior turns in the DB.
+// =============================================================
+
+/**
+ * A single message in a conversation history.
+ * The role mirrors the Groq/OpenAI chat message format so history can be
+ * passed directly to the LLM messages array without transformation.
+ *
+ * [INTERVIEW ANCHOR] Passing history as a messages array (not a concatenated string)
+ * lets the model maintain proper turn-taking structure. Concatenation loses the
+ * user/assistant boundary signals that the model was trained to recognize.
+ */
+export interface ConversationMessage {
+  role: 'user' | 'assistant';
+  content: string;
 }

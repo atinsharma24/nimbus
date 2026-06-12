@@ -12,8 +12,12 @@ import { z } from 'zod';
 const envSchema = z.object({
   // LLM providers
   GROQ_API_KEY: z.string().min(1, 'GROQ_API_KEY is required'),
-  // Anthropic is optional — only required when using the fallback provider
+  // Anthropic — required only when AI_PROVIDER=anthropic
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  // Provider selection: 'groq' (default) or 'anthropic'
+  AI_PROVIDER: z.enum(['groq', 'anthropic']).default('groq'),
+  // Anthropic model override (default: claude-sonnet-4-6)
+  ANTHROPIC_MODEL: z.string().min(1).default('claude-sonnet-4-6'),
 
   // Embeddings — OpenAI text-embedding-3-small
   OPENAI_API_KEY: z.string().min(1, 'OPENAI_API_KEY is required'),
@@ -33,15 +37,25 @@ const envSchema = z.object({
     .default('http://localhost:3000'),
 });
 
-// PATTERN: Fail Fast with escape hatch for test environments.
+// PATTERN: Fail Fast with escape hatch for test environments and build phase.
 // Set SKIP_ENV_VALIDATION=1 in vitest setup to bypass validation in unit tests.
 // [INTERVIEW ANCHOR] "Fail Fast" means crashing at startup (not at the first API call during
 // a live demo). The safeParse variant lets us emit a human-readable error instead of a raw
 // Zod stack trace while preserving the same startup-crash guarantee.
+//
+// [INTERVIEW ANCHOR] NEXT_PHASE — Next.js sets this env var to 'phase-production-build'
+// during `next build`. Route modules are imported at build time to extract metadata
+// (exports, segment config) even for force-dynamic routes. We skip validation here so
+// the build succeeds without DATABASE_URL; at runtime Next.js clears NEXT_PHASE and
+// validation runs normally, catching any misconfigured deployment early.
 const isEdgeRuntime =
   typeof process !== 'undefined' && process.env['NEXT_RUNTIME'] === 'edge';
+const isBuildPhase =
+  typeof process !== 'undefined' &&
+  process.env['NEXT_PHASE'] === 'phase-production-build';
 const skipValidation =
-  typeof process !== 'undefined' && process.env['SKIP_ENV_VALIDATION'] === '1';
+  typeof process !== 'undefined' &&
+  (process.env['SKIP_ENV_VALIDATION'] === '1' || isBuildPhase);
 
 export type Env = z.infer<typeof envSchema>;
 
