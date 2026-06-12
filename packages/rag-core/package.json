@@ -12,6 +12,7 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.104.1",
     "@nimbus/config": "workspace:*",
     "@nimbus/db": "workspace:*",
     "dotenv": "^16.4.5",

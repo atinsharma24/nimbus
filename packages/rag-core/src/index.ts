@@ -6,10 +6,14 @@
 // Interfaces (Strategy Pattern contracts)
 export * from './interfaces';
 
-// Implementations will be exported here as they are built:
-// export * from './chunker';    ← Day 03
-// export * from './embedder';   ← Day 03
-// export * from './retriever';  ← Day 04
-// export * from './reranker';   ← Day 04
-// export * from './generator';  ← Day 05
-// export * from './pipeline';   ← Day 06
+export * from './chunker';
+export * from './embedder';
+export * from './retriever';
+export * from './hybrid-retriever';
+export * from './reranker';
+export * from './generator';
+export * from './evaluator';
+export * from './hyde';
+export * from './decomposer';
+export * from './parsers';
+export * from './pipeline';

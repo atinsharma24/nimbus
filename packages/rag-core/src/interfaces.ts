@@ -83,6 +83,21 @@ export interface RetrievalOptions {
   topK: number;
   /** Minimum similarity score threshold [0, 1]. Chunks below this are discarded. */
   minScore?: number;
+  /**
+   * Plain-text query string for the sparse (BM25) leg of hybrid retrieval.
+   * Required when using HybridRetriever; ignored by PgVectorRetriever.
+   */
+  queryText?: string;
+  /**
+   * Restrict retrieval to documents belonging to this collection UUID.
+   * When absent, all indexed documents are searched.
+   *
+   * [INTERVIEW ANCHOR] Namespace isolation via JOIN filter — the HNSW index
+   * is shared across all documents, but results are filtered post-ANN by
+   * collection membership. Alternative: per-collection sub-indexes (faster
+   * for very large collections, but operationally expensive).
+   */
+  collectionId?: string;
 }
 
 /**
@@ -138,6 +153,37 @@ export interface GeneratorOptions {
   maxTokens?: number;
   temperature?: number;
   model?: string;
+  /**
+   * Prior conversation turns to inject before the current user message.
+   * Enables multi-turn chat — each element maps directly to a Groq chat message.
+   *
+   * [INTERVIEW ANCHOR] Passing history as structured messages (not a concatenated string)
+   * preserves turn-taking signals the model was trained to recognize. The context
+   * window fills from the most recent turns first if history is long.
+   */
+  history?: import('@nimbus/config').ConversationMessage[];
+}
+
+// =============================================================
+// HyDE options
+// =============================================================
+
+/**
+ * Options for Hypothetical Document Embedding retrieval.
+ *
+ * [INTERVIEW ANCHOR] HyDE (Gao et al. 2022) shifts the query vector from
+ * "question space" into "answer space" by embedding an LLM-generated
+ * hypothetical answer instead of the raw query string.
+ */
+export interface HyDEQueryOptions {
+  /**
+   * When true, query embedding is replaced with the embedding of a
+   * LLM-generated hypothetical answer (HyDE mode).
+   * Default: false
+   */
+  useHyde?: boolean;
+  /** Number of hypothetical documents to average (default 1). More = higher recall, more latency. */
+  hydeNumHypotheses?: number;
 }
 
 /**
