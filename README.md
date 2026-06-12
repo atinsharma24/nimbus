@@ -1,12 +1,27 @@
 # Project Nimbus
 
-> A production-grade **RAG (Retrieval-Augmented Generation) workspace** built on Next.js 14, PostgreSQL + pgvector, and the Groq API. Users upload documents, build semantic search indexes, and query them through a streaming conversational interface.
+> A production-grade **RAG (Retrieval-Augmented Generation) workspace** — upload documents, build a semantic search index, and query them through a streaming conversational interface.
+
+**Stack:** Next.js 14 · TypeScript · PostgreSQL + pgvector · OpenAI Embeddings · Groq LLM · Drizzle ORM
+
+---
+
+## Quick Links
+
+| Document | What it explains |
+|---|---|
+| [AI Concepts for Beginners](docs/concepts.md) | What is RAG? What are embeddings? Start here if AI is new to you. |
+| [Pipeline Walkthrough](docs/pipeline-walkthrough.md) | Trace a real upload and query through the code, file by file. |
+| [Design Patterns](docs/design-patterns.md) | Result monad, Strategy, Repository, Railway-Oriented Programming — explained plainly. |
+| [Architecture Reference](docs/architecture.md) | System diagrams, package dependency graph, DB schema. |
+| [Setup Guide](docs/nimbus-setup-guide.md) | Complete local development setup from zero. |
 
 ---
 
 ## Table of Contents
 
-- [Overview](#overview)
+- [What is this project?](#what-is-this-project)
+- [How RAG works — plain English](#how-rag-works--plain-english)
 - [Tech Stack](#tech-stack)
 - [Architecture](#architecture)
   - [Document Ingestion Pipeline](#document-ingestion-pipeline)
@@ -19,47 +34,113 @@
 - [Getting Started](#getting-started)
 - [Environment Variables](#environment-variables)
 - [Available Scripts](#available-scripts)
-- [Roadmap](#roadmap)
-- [Contributing](#contributing)
+- [Codebase Conventions](#codebase-conventions)
 
 ---
 
-## Overview
+## What is this project?
 
-Standard LLMs have a fixed knowledge cutoff and cannot access private documents. Nimbus bridges this gap using RAG: at query time, the system retrieves the most semantically relevant text chunks from a pgvector index and injects them into the LLM prompt as grounded context — eliminating hallucination on private knowledge.
+**Nimbus** is a full-stack application that lets you:
 
-**What it does:**
+1. **Upload documents** — PDFs, Markdown files, or plain text
+2. **Index them** — the system converts every paragraph into a mathematical representation (a "vector embedding") stored in a PostgreSQL database
+3. **Ask questions** — type a natural language question; the system finds the most relevant paragraphs and asks an AI to answer using only those paragraphs
 
-- Parse uploaded PDFs, Markdown files, and plain text
-- Split documents into 512-token chunks with 64-token overlap
-- Embed each chunk using OpenAI `text-embedding-3-small` (1536-dim vectors)
-- Store embeddings in PostgreSQL with a pgvector HNSW index for sub-20ms approximate nearest-neighbor search
-- Stream answers from Groq's `llama-3.3-70b-versatile` grounded in the retrieved context
+The result: an AI that knows exactly what's in your documents and can't make things up, because it can only answer from what it actually retrieved.
 
-**What makes it production-grade:**
+---
 
-- 800ms end-to-end SLA with per-stage latency budgets
-- `Result<T>` monad — no silent failures anywhere in the pipeline
-- Strategy Pattern — swap embedding providers, chunkers, or LLMs without touching orchestration code
-- Zod-validated environment with fail-fast startup checks
-- Singleton DB client with Next.js HMR safety guard
+## How RAG works — plain English
+
+> Skip to [Architecture](#architecture) if you already know what RAG, embeddings, and pgvector are.
+
+### The problem with standard LLMs
+
+ChatGPT and similar LLMs are trained on public internet data up to a cutoff date. They know nothing about:
+- Your company's internal docs
+- A PDF you uploaded yesterday
+- A research paper published last month
+
+If you ask ChatGPT about your private documents, it either says "I don't know" or — worse — makes something up. This is called **hallucination**.
+
+### What RAG does differently
+
+RAG (Retrieval-Augmented Generation) splits the problem into two phases:
+
+**Phase 1 — Indexing (happens once when you upload a document):**
+
+```
+Your PDF
+   ↓
+Split into ~200-word paragraphs ("chunks")
+   ↓
+Convert each chunk to a list of 1536 numbers ("embedding vector")
+   ↓
+Store those numbers in a database that can search by meaning
+```
+
+**Phase 2 — Querying (happens when you ask a question):**
+
+```
+Your question: "What were Q3 revenues?"
+   ↓
+Convert the question to the same kind of 1536-number vector
+   ↓
+Find which document chunks have vectors closest to the question vector
+   ↓
+Give those chunks to the LLM as context
+   ↓
+LLM reads the chunks and answers: "According to your document, Q3 revenue was $4.2M"
+```
+
+### What are embeddings?
+
+An **embedding** is a way to represent text as a point in a high-dimensional space such that semantically similar texts land close to each other — even if they share no words in common.
+
+For example, these two sentences have different words but end up very close in vector space:
+- "What is the capital of France?"
+- "Tell me about Paris"
+
+Versus this sentence, which would land far away:
+- "The quarterly earnings report shows..."
+
+OpenAI's `text-embedding-3-small` model converts any text to a list of 1536 floating-point numbers. The system stores these 1536-dimensional "coordinates" in the database alongside the original text.
+
+### What is pgvector?
+
+PostgreSQL is a regular relational database. **pgvector** is an extension that adds a new column type (`vector(1536)`) and two special features:
+
+1. **A vector distance operator** (`<=>` for cosine distance) — lets you write SQL like:  
+   `ORDER BY embedding <=> $queryVector LIMIT 10`
+
+2. **An HNSW index** — a graph-based index that makes "find the 10 most similar vectors" run in milliseconds instead of scanning every row
+
+This means the entire RAG system runs on the same Postgres instance you'd use for any web app — no separate vector database service needed.
+
+### Why not just use the OpenAI Assistant API?
+
+You could. But building it yourself means you:
+- Own all your data (no third-party storage)
+- Control every stage (chunking strategy, reranking, prompt format)
+- Understand exactly what's happening when answers are wrong
+- Can swap models (OpenAI → Groq → local Ollama) without rewriting your app
 
 ---
 
 ## Tech Stack
 
-| Layer | Technology | Version |
-|---|---|---|
-| **Frontend** | Next.js App Router | 14 |
-| **Language** | TypeScript (strict mode) | 5.4 |
-| **Database** | PostgreSQL + pgvector extension | 16 + 0.8.2 |
-| **ORM** | Drizzle ORM | 0.31.4 |
-| **LLM** | Groq API — `llama-3.3-70b-versatile` | — |
-| **Embeddings** | OpenAI `text-embedding-3-small` | 1536-dim |
-| **Styling** | Tailwind CSS | 3 |
-| **Testing** | Vitest | 1.6 |
-| **Package Manager** | pnpm (workspaces) | 10 |
-| **Infrastructure** | Docker / OrbStack | — |
+| Layer | Technology | Version | Purpose |
+|---|---|---|---|
+| **Frontend** | Next.js App Router | 14 | Full-stack React framework with server-side route handlers |
+| **Language** | TypeScript (strict mode) | 5.4 | End-to-end type safety across all packages |
+| **Database** | PostgreSQL + pgvector | 16 + 0.8.2 | Relational storage + vector similarity search |
+| **ORM** | Drizzle ORM | 0.31.4 | Type-safe database queries with schema-first types |
+| **LLM** | Groq API — `llama-3.3-70b-versatile` | — | Streaming chat completion (LLM generation stage) |
+| **Embeddings** | OpenAI `text-embedding-3-small` | 1536-dim | Convert text → float vectors for semantic search |
+| **Styling** | Tailwind CSS | 3 | Utility-first CSS |
+| **Testing** | Vitest | 1.6 | Unit and integration tests |
+| **Package Manager** | pnpm workspaces | 10 | Monorepo dependency management |
+| **Infrastructure** | Docker / OrbStack | — | Local PostgreSQL + pgvector |
 
 ---
 
@@ -67,122 +148,167 @@ Standard LLMs have a fixed knowledge cutoff and cannot access private documents.
 
 ### Document Ingestion Pipeline
 
+This pipeline runs **once per uploaded document**, in the background after the API returns 202 Accepted.
+
 ```
-User Upload
-    │
-    ▼
-FileParser          ← Routes by MIME type (PDF → PDFParser, MD → MarkdownParser, txt → Identity)
-    │
-    ▼
-Chunker             ← Splits text into 512-token segments with 64-token overlap
-    │                  PATTERN: Strategy — FixedSizeChunker | SentenceChunker
-    ▼
-Embedder            ← Converts each chunk to a 1536-dim float vector
-    │                  PATTERN: Strategy — OpenAIEmbedder | LocalEmbedder
-    ▼
-pgvector INSERT     ← Stores chunk text + embedding vector in the chunks table
-                       HNSW index created at migration time (cosine distance)
+POST /api/documents (user uploads a file)
+         │
+         │  202 Accepted ← returned immediately to the browser
+         │
+         ▼  (background, fire-and-forget)
+   ┌─────────────────────────────────────────────────────────────────┐
+   │  ingestDocument()  ─  packages/rag-core/src/pipeline.ts        │
+   │                                                                  │
+   │  1. updateDocumentStatus(id, 'processing')                      │
+   │                                                                  │
+   │  2. parseDocument(fileBytes, mimeType)                          │
+   │        text/plain    → PlainTextParser  (identity transform)    │
+   │        text/markdown → MarkdownParser   (strips YAML frontmatter)│
+   │        application/pdf → PDFParser      (pdf-parse extraction)  │
+   │        → Result<string>                                          │
+   │                                                                  │
+   │  3. FixedSizeChunker.chunk(text, documentId)                    │
+   │        Tokenizes text with gpt-tokenizer (BPE vocabulary)       │
+   │        Slides a 512-token window, 64-token overlap              │
+   │        → Result<Chunk[]>                                         │
+   │                                                                  │
+   │  4. OpenAIEmbedder.embedBatch(chunk contents)                   │
+   │        Single API call to text-embedding-3-small                │
+   │        L2-normalises each 1536-dim vector                       │
+   │        → Result<number[][]>                                      │
+   │                                                                  │
+   │  5. insertChunks(chunksWithEmbeddings)                          │
+   │        Bulk INSERT into the chunks table                         │
+   │        pgvector stores each 1536-dim vector                     │
+   │        → Result<ChunkRow[]>                                      │
+   │                                                                  │
+   │  6. updateDocumentStatus(id, 'indexed')                         │
+   └─────────────────────────────────────────────────────────────────┘
 ```
 
 ### Query Pipeline
 
+This pipeline runs on **every chat message**, synchronously, before streaming the response.
+
 ```
-User Query
-    │
-    ▼
-QueryEmbedder       ← Embeds the query string using the same model as ingestion
-    │
-    ▼
-pgvector ANN Search ← HNSW index, retrieves top-10 candidates (~20ms)
-    │                  O(log n) approximate nearest-neighbor — not exact
-    ▼
-Reranker            ← Re-scores top-10 → returns top-5 (~30ms)
-    │                  PATTERN: Strategy — HeuristicReranker | CrossEncoderReranker
-    ▼
-ContextBuilder      ← Assembles system prompt with retrieved chunk text
-    │
-    ▼
-Groq LLM            ← llama-3.3-70b-versatile, streamed via chat completions API
-    │                  ~600ms to first token
-    ▼
-SSE Stream → UI     ← ReadableStream piped through Next.js Route Handler to browser
+POST /api/chat { query: "What are the Q3 revenues?" }
+         │
+         ▼
+   ┌─────────────────────────────────────────────────────────────────┐
+   │  queryPipeline()  ─  packages/rag-core/src/pipeline.ts         │
+   │                                                                  │
+   │  1. OpenAIEmbedder.embed(query)                                 │
+   │        Same model as ingestion — critical for comparable vectors │
+   │        → Result<number[]>  (1536-dim, L2-normalised)            │
+   │                             ≈ 50ms                              │
+   │                                                                  │
+   │  2. PgVectorRetriever.retrieve(queryVector, topK=10)            │
+   │        SQL: ORDER BY embedding <=> $vec LIMIT 10                │
+   │        HNSW index makes this O(log n) ≈ 20ms                   │
+   │        → Result<RetrievedChunk[]>  (10 candidates)              │
+   │                                                                  │
+   │  3. HeuristicReranker.rerank(query, chunks)                     │
+   │        score = 0.7 × similarity + 0.3 × 1/(chunkIndex + 1)     │
+   │        Returns top-5 after reranking                            │
+   │        → Result<RetrievedChunk[]>  (5 best chunks)              │
+   │                             ≈ 30ms                              │
+   │                                                                  │
+   │  4. GroqGenerator.generate(query, top5Chunks)                   │
+   │        Builds a RAG prompt injecting the 5 chunks as context    │
+   │        Calls Groq llama-3.3-70b-versatile with stream: true     │
+   │        Returns Web Streams ReadableStream (SSE format)          │
+   │                             ≈ 600ms to first token              │
+   └─────────────────────────────────────────────────────────────────┘
+         │
+         ▼  streaming SSE response
+   ChatWindow.tsx reads token by token via response.body.getReader()
+   Each token appended to the message in real-time
 ```
 
 ### Latency Budget
 
-The system targets an **800ms end-to-end SLA** from query submission to first streamed token.
+The system targets an **800ms SLA from query submission to first streamed token**.
 
-| Stage | Budget | Notes |
+| Stage | Budget | Implementation |
 |---|---|---|
-| Query Embedding | 50ms | OpenAI API round trip |
-| pgvector ANN Search | 20ms | HNSW index, cosine distance |
-| Reranking | 30ms | Heuristic: similarity score × inverse chunk position |
+| Query Embedding | 50ms | `OpenAIEmbedder.embed()` |
+| pgvector ANN Search | 20ms | HNSW index, `<=>` cosine distance |
+| Reranking | 30ms | `HeuristicReranker.rerank()` |
 | LLM First Token | 600ms | Groq `llama-3.3-70b-versatile`, streaming |
-| Overhead (routing) | 100ms | Next.js Route Handler + serialization |
-| **Total** | **800ms** | |
+| Overhead | 100ms | Next.js route handler, JSON parsing |
+| **Total** | **800ms** | Warns to console when exceeded |
+
+Latency budgets are defined in [`packages/config/src/constants.ts`](packages/config/src/constants.ts) and asserted with `console.warn` in each pipeline stage.
 
 ---
 
 ## Design Patterns
 
-Nimbus is structured as a showcase of production design patterns applied to a real system.
+> Full explanation with code examples in [docs/design-patterns.md](docs/design-patterns.md).
+
+### Result Monad
+
+Every I/O-touching function returns `Result<T>` — never `throw` in business logic:
+
+```typescript
+// packages/config/src/types.ts
+type Result<T> = { ok: true; value: T } | { ok: false; error: AppError };
+
+// Every caller is forced to check ok before using value:
+const result = await embedder.embed(text);
+if (!result.ok) return result;    // propagate up — never swallow errors silently
+const vector = result.value;      // TypeScript knows this is number[]
+```
 
 ### Strategy Pattern
 
-Every pipeline stage is defined as a TypeScript `interface` in `packages/rag-core/src/interfaces.ts`. Concrete implementations are injected at runtime, making providers fully swappable:
+Every pipeline stage is defined as an interface. Concrete implementations are swappable:
 
 ```typescript
-// Swap OpenAI for a local model — orchestration code is unchanged
-const embedder: Embedder = new OpenAIEmbedder(openaiClient);
-// const embedder: Embedder = new LocalEmbedder();
+// packages/rag-core/src/interfaces.ts
+interface Embedder {
+  embed(text: string): Promise<Result<number[]>>;
+  embedBatch(texts: string[]): Promise<Result<number[][]>>;
+}
+
+// Any of these work as drop-in replacements:
+const embedder: Embedder = new OpenAIEmbedder();   // currently in use
+// const embedder: Embedder = new OllamaEmbedder(); // local alternative
+// const embedder: Embedder = new CohereEmbedder(); // future option
 ```
 
 Interfaces defined: `Chunker`, `Embedder`, `Retriever`, `Reranker`, `Generator`.
 
-### Result Monad
-
-Every I/O-touching function returns `Result<T>` — no raw `throw` in business logic. Callers are forced to handle both branches explicitly, surfacing errors early and making the control flow obvious:
-
-```typescript
-type Result<T, E extends AppError = AppError> =
-  | { ok: true; value: T }
-  | { ok: false; error: E };
-
-// Caller is forced to check ok before using value
-const result = await embedder.embed(chunkText);
-if (!result.ok) return result; // propagate error up
-const vector = result.value;
-```
-
 ### Repository Pattern
 
-All database access lives in `packages/db/src/repository.ts`. No SQL or Drizzle queries appear in business logic or API routes — they call typed repository functions only. This makes the data layer independently testable and replaceable.
-
-### Singleton DB Client
-
-The Drizzle connection pool is stored on `globalThis` with a hot-reload guard. Without this, Next.js HMR would open a new pool on every file save, eventually exhausting the Postgres `max_connections` limit:
+All database access lives in `packages/db/src/repository.ts`. No SQL or Drizzle queries appear in business logic — everything calls typed repository functions:
 
 ```typescript
-const globalWithDrizzle = globalThis as typeof globalThis & { db?: DrizzleClient };
-export const db = globalWithDrizzle.db ?? createClient();
-if (process.env.NODE_ENV !== 'production') globalWithDrizzle.db = db;
+// Business logic calls this — no SQL knowledge needed:
+const result = await findSimilarChunks(queryEmbedding, 10);
+
+// Never this — no raw SQL in pipeline code:
+// await db.execute(sql`SELECT ... ORDER BY embedding <=> $1 LIMIT 10`)
+```
+
+### Railway-Oriented Programming
+
+The pipeline short-circuits on any failure — no nested `if` chains:
+
+```typescript
+// pipeline.ts — each step returns Result<T>; failure skips all remaining steps
+const parseResult = await parseDocument(content, mimeType);
+if (!parseResult.ok) return fail(parseResult.error);  // ← railway switches track
+
+const chunkResult = chunker.chunk(parseResult.value, documentId);
+if (!chunkResult.ok) return fail(chunkResult.error);  // ← only reached if parse succeeded
+
+// ... each step only runs if all previous steps succeeded
 ```
 
 ### Hexagonal Architecture
 
-Business logic in `packages/rag-core` has zero imports from `packages/db`. The RAG pipeline operates purely on domain types (`Chunk`, `RetrievedChunk`, `Query`) defined in `packages/config`. Database access is injected via the repository at the orchestration layer — making every pipeline stage unit-testable without a real database.
-
-### Fail Fast (Zod env validation)
-
-All required environment variables are validated through a Zod schema at startup. If any variable is missing or malformed, the application exits immediately with a clear error message — never silently falling back to an undefined value at runtime:
-
-```typescript
-const envSchema = z.object({
-  DATABASE_URL: z.string().url(),
-  OPENAI_API_KEY: z.string().min(1),
-  GROQ_API_KEY: z.string().min(1),
-});
-```
+`packages/rag-core` has zero imports from `packages/db`. All RAG pipeline logic operates on plain TypeScript objects. The database is injected at the orchestration boundary, making every stage unit-testable without a real database.
 
 ---
 
@@ -191,159 +317,176 @@ const envSchema = z.object({
 ```
 nimbus/
 ├── apps/
-│   └── web/                        Next.js 14 App Router
-│       ├── app/
-│       │   ├── layout.tsx
-│       │   ├── page.tsx            Upload dashboard + Chat UI
-│       │   └── api/
-│       │       ├── documents/
-│       │       │   └── route.ts    POST /api/documents — file ingestion
-│       │       └── chat/
-│       │           └── route.ts    POST /api/chat — SSE streaming response
-│       └── components/
-│           ├── upload-zone.tsx
-│           ├── chat-window.tsx
-│           └── document-list.tsx
+│   └── web/                        Next.js 14 App Router (the user-facing application)
+│       └── app/
+│           ├── page.tsx            Two-panel layout: Upload zone + Chat window
+│           ├── layout.tsx          Root layout with dark theme
+│           ├── globals.css         CSS custom properties (dark theme variables)
+│           ├── api/
+│           │   ├── documents/
+│           │   │   └── route.ts    POST: upload file + fire-and-forget ingestion
+│           │   │                   GET: list all documents + status
+│           │   └── chat/
+│           │       └── route.ts    POST: run query pipeline + stream SSE response
+│           └── components/
+│               ├── upload-zone.tsx     Drag-and-drop file upload with state machine
+│               ├── document-list.tsx   Document status list (polls every 3s while processing)
+│               └── chat-window.tsx     SSE streaming chat interface
+│
 ├── packages/
-│   ├── config/                     Shared types + constants + env validation
+│   ├── config/                     Shared foundation — types, constants, env validation
 │   │   └── src/
 │   │       ├── types.ts            Result<T>, Document, Chunk, Query, RetrievedChunk
-│   │       ├── constants.ts        EMBEDDING_DIM, LATENCY_BUDGET, model names
-│   │       └── env.ts              Zod-validated env schema
-│   ├── db/                         Drizzle ORM schema + pgvector client
+│   │       ├── constants.ts        EMBEDDING_DIM=1536, latency budgets, model names
+│   │       ├── env.ts              Zod-validated environment schema (fail-fast at startup)
+│   │       └── index.ts            Public barrel export
+│   │
+│   ├── db/                         Data access layer — Drizzle + pgvector
 │   │   └── src/
-│   │       ├── schema.ts           documents + chunks tables; vector(1536) column
-│   │       ├── client.ts           Singleton Drizzle client (HMR-safe)
-│   │       └── repository.ts       All DB access functions — typed, no raw SQL in app code
-│   └── rag-core/                   Pipeline stage implementations
-│       └── src/
-│           ├── interfaces.ts       Chunker, Embedder, Retriever, Reranker, Generator
-│           ├── chunker.ts          FixedSizeChunker (gpt-tokenizer, 512 tokens, 64 overlap)
-│           ├── embedder.ts         OpenAIEmbedder (text-embedding-3-small, 1536-dim)
-│           ├── retriever.ts        PgVectorRetriever (HNSW + cosine distance)
-│           ├── reranker.ts         HeuristicReranker (score × inverse position)
-│           ├── generator.ts        GroqGenerator (llama-3.3-70b-versatile, SSE)
-│           └── pipeline.ts         Ingestion + Query orchestrators
+│   │       ├── schema.ts           documents + chunks tables; vector(1536) column definition
+│   │       ├── client.ts           Lazy singleton Drizzle client (Proxy-based, HMR-safe)
+│   │       ├── repository.ts       8 typed DB functions — the only place SQL lives
+│   │       └── index.ts            Public barrel export
+│   │
+│   └── rag-core/                   RAG pipeline implementations (no DB or HTTP imports)
+│       ├── src/
+│       │   ├── interfaces.ts       Strategy interfaces for all 5 pipeline stages
+│       │   ├── chunker.ts          FixedSizeChunker: 512-token windows, 64-token overlap
+│       │   ├── embedder.ts         OpenAIEmbedder: text-embedding-3-small + L2 normalisation
+│       │   ├── retriever.ts        PgVectorRetriever: HNSW cosine search via repository
+│       │   ├── reranker.ts         HeuristicReranker: similarity score × inverse position
+│       │   ├── generator.ts        GroqGenerator: streaming SSE via Web Streams API
+│       │   ├── parsers.ts          MIME-routed file parsers (PDF, Markdown, plain text)
+│       │   ├── pipeline.ts         ingestDocument() + queryPipeline() orchestrators
+│       │   └── index.ts            Public barrel export
+│       └── __tests__/              39 unit tests covering all pipeline stages
+│
 ├── infra/
-│   ├── docker-compose.yml          Postgres 16 + pgvector + Adminer
-│   └── init.sql                    CREATE EXTENSION vector
+│   ├── docker-compose.yml          PostgreSQL 16 + pgvector + Adminer
+│   └── init.sql                    CREATE EXTENSION vector (runs once on container creation)
+│
 ├── docs/
-│   ├── architecture.md             Pipeline diagrams + DB schema reference
-│   └── roadmap/                    Day-by-day implementation specs (Day 00–08)
-├── .env.local                      Local secrets — NOT committed
-├── .env.example                    Template with placeholder values
-└── package.json                    pnpm workspace root
+│   ├── concepts.md                 AI concepts from scratch — embeddings, RAG, pgvector
+│   ├── pipeline-walkthrough.md     Step-by-step code trace for upload and query
+│   ├── design-patterns.md          All patterns used, explained for beginners
+│   └── architecture.md             System diagrams and DB schema reference
+│
+├── .env.example                    Template with all required variable names
+├── .env.local                      Your local secrets — NOT committed to git
+├── pnpm-workspace.yaml             Monorepo package definitions
+└── package.json                    Root scripts (dev, build, test, typecheck)
 ```
+
+### Package dependency graph
+
+```
+apps/web
+   ├── @nimbus/db          (DB access via repository functions)
+   └── @nimbus/rag-core    (ingestDocument, queryPipeline)
+         └── @nimbus/config  (Result<T>, types, constants)
+
+packages/db
+   └── @nimbus/config      (Result<T>, types)
+
+packages/rag-core
+   ├── @nimbus/config      (Result<T>, Chunk, RetrievedChunk, constants)
+   └── @nimbus/db          (repository functions — injected at runtime)
+```
+
+`@nimbus/config` has no internal dependencies — it is the foundation every other package builds on.
 
 ---
 
 ## Database Schema
 
-### `documents`
+### `documents` table
 
-Stores metadata about user-uploaded source files. One document → many chunks.
+Tracks every uploaded source file and its processing status.
 
-| Column | Type | Notes |
+| Column | Type | Description |
 |---|---|---|
-| `id` | `uuid` PK | Auto-generated via `gen_random_uuid()` |
-| `filename` | `text NOT NULL` | Original upload filename |
-| `mime_type` | `text NOT NULL` | Routes to the correct FileParser |
-| `status` | `enum` | `pending → processing → indexed / failed` |
-| `error_message` | `text` | Set on failure for debugging |
+| `id` | `uuid` PK | Auto-generated UUID (`gen_random_uuid()`) |
+| `filename` | `text NOT NULL` | Original upload filename, e.g. `q4-report.pdf` |
+| `mime_type` | `text NOT NULL` | Routes to the correct FileParser at ingestion time |
+| `status` | `enum NOT NULL` | `pending → processing → indexed` (or `failed`) |
+| `error_message` | `text` | Set when `status = 'failed'` — the pipeline error detail |
 | `created_at` | `timestamp` | |
-| `updated_at` | `timestamp` | |
+| `updated_at` | `timestamp` | Updated at each status transition |
 
-### `chunks`
+**Status lifecycle:**
 
-Stores text segments and their embedding vectors for similarity search.
+```
+pending       ← set when the API creates the document record (before ingestion starts)
+   │
+   ▼
+processing    ← set at the start of ingestDocument()
+   │
+   ├─ success ──→ indexed  ← set after all chunks are inserted into pgvector
+   │
+   └─ failure ──→ failed   ← set if any pipeline stage returns Result.error
+```
 
-| Column | Type | Notes |
+### `chunks` table
+
+One row per text segment. The `embedding` column is what makes semantic search possible.
+
+| Column | Type | Description |
 |---|---|---|
-| `id` | `uuid` PK | Auto-generated |
-| `document_id` | `uuid FK` | References `documents.id`, cascade delete |
-| `content` | `text NOT NULL` | The chunk text (512 tokens max) |
-| `chunk_index` | `integer NOT NULL` | Position within the parent document |
-| `embedding` | `vector(1536)` | L2-normalized float array for cosine similarity |
+| `id` | `uuid` PK | Auto-generated UUID |
+| `document_id` | `uuid FK` | References `documents.id` — cascade deletes when document is deleted |
+| `content` | `text NOT NULL` | The raw text of this chunk (≤ 512 tokens) |
+| `chunk_index` | `integer NOT NULL` | Position within the parent document (0-based) |
+| `embedding` | `vector(1536)` | L2-normalised float array for cosine similarity search |
 | `created_at` | `timestamp` | |
 
-**Index:** `HNSW` on `embedding` using `vector_cosine_ops` — enables `<=>` cosine distance queries at O(log n).
+**HNSW Index:**  
+`CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);`  
+Enables `ORDER BY embedding <=> $queryVector` to run in milliseconds via approximate nearest-neighbor search.
 
 ---
 
 ## Prerequisites
 
-| Tool | Minimum Version | Install |
+| Tool | Version | Install |
 |---|---|---|
 | Node.js | 20 LTS | [nodejs.org](https://nodejs.org) |
 | pnpm | 10 | `npm install -g pnpm` |
-| Docker / OrbStack | Any recent | [orbstack.dev](https://orbstack.dev) or [docker.com](https://docker.com) |
-| PostgreSQL client (`psql`) | 16 | Bundled with Postgres install |
+| Docker or OrbStack | Recent | [orbstack.dev](https://orbstack.dev) |
 
-You will also need:
-- **OpenAI API key** — for `text-embedding-3-small` embeddings
-- **Groq API key** — for `llama-3.3-70b-versatile` LLM generation (free tier available at [console.groq.com](https://console.groq.com))
+**API Keys required:**
+- **OpenAI API key** — for `text-embedding-3-small` embeddings ([platform.openai.com](https://platform.openai.com))
+- **Groq API key** — free tier at [console.groq.com](https://console.groq.com)
 
 ---
 
 ## Getting Started
 
-### 1. Clone and install
-
 ```bash
-git clone https://github.com/atinsharma24/nimbus.git
-cd nimbus
+# 1. Install dependencies
 pnpm install
-```
 
-### 2. Configure environment variables
-
-```bash
+# 2. Configure environment
 cp .env.example .env.local
-```
+# Edit .env.local and fill in DATABASE_URL, OPENAI_API_KEY, GROQ_API_KEY
 
-Open `.env.local` and fill in your credentials:
-
-```bash
-DATABASE_URL=postgresql://nimbus:nimbus@localhost:5432/nimbus_db
-OPENAI_API_KEY=sk-proj-...          # from platform.openai.com
-GROQ_API_KEY=gsk_...                # from console.groq.com
-NODE_ENV=development
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-```
-
-### 3. Start the database
-
-```bash
+# 3. Start the database (Docker required)
 cd infra && docker-compose up -d
-```
 
-This starts:
-- **PostgreSQL 16 + pgvector** on `localhost:5432`
-- **Adminer** (database browser) on `http://localhost:8080`
-
-### 4. Push the schema
-
-```bash
+# 4. Push the DB schema (creates tables + HNSW index)
 pnpm db:push
-```
 
-Drizzle will introspect the database and apply any pending schema changes. On first run this creates the `documents` and `chunks` tables and the HNSW index.
-
-### 5. Run the dev server
-
-```bash
+# 5. Start the development server
 pnpm dev
+# → http://localhost:3000
 ```
 
-The app is available at `http://localhost:3000`.
-
-### 6. Verify the setup (optional)
+**Verify everything works:**
 
 ```bash
-pnpm test
+pnpm test       # 39 tests should pass
+pnpm typecheck  # no TypeScript errors across all packages
+pnpm build      # production build should succeed
 ```
-
-Runs the smoke test suite — verifies that `EMBEDDING_DIM = 1536` and (if `OPENAI_API_KEY` is set) confirms a live embedding call returns the correct vector dimension.
 
 ---
 
@@ -351,63 +494,40 @@ Runs the smoke test suite — verifies that `EMBEDDING_DIM = 1536` and (if `OPEN
 
 | Variable | Required | Description |
 |---|---|---|
-| `DATABASE_URL` | Yes | PostgreSQL connection string |
-| `OPENAI_API_KEY` | Yes | OpenAI API key for embeddings |
-| `GROQ_API_KEY` | Yes | Groq API key for LLM generation |
-| `NODE_ENV` | No | `development` or `production` |
-| `NEXT_PUBLIC_APP_URL` | No | Full public URL (used for CORS, canonical links) |
-| `SKIP_ENV_VALIDATION` | No | Set to `1` to bypass Zod validation (CI/build environments only) |
+| `DATABASE_URL` | Yes | PostgreSQL connection string, e.g. `postgresql://user:pass@localhost:5432/nimbus_db` |
+| `OPENAI_API_KEY` | Yes | OpenAI API key — used for `text-embedding-3-small` |
+| `GROQ_API_KEY` | Yes | Groq API key — used for `llama-3.3-70b-versatile` |
+| `NODE_ENV` | No | `development` (default) or `production` |
+| `NEXT_PUBLIC_APP_URL` | No | Full public URL, defaults to `http://localhost:3000` |
+| `SKIP_ENV_VALIDATION` | No | Set to `1` to bypass Zod validation in CI/test environments |
 
-All variables are validated at startup via Zod. The application will exit immediately with a clear error if any required variable is missing.
+All variables are validated at startup via Zod in `packages/config/src/env.ts`. The application exits immediately with a clear error if any required variable is absent or malformed.
 
 ---
 
 ## Available Scripts
 
-Run from the monorepo root unless noted.
-
 | Command | Description |
 |---|---|
-| `pnpm dev` | Start the Next.js development server |
-| `pnpm build` | Build all packages and the Next.js app for production |
-| `pnpm typecheck` | Run `tsc --noEmit` across all packages |
+| `pnpm dev` | Start the Next.js development server with hot reload |
+| `pnpm build` | Production build for all packages and the web app |
+| `pnpm typecheck` | Run `tsc --noEmit` across all workspace packages |
 | `pnpm test` | Run the Vitest test suite in `packages/rag-core` |
-| `pnpm db:push` | Push Drizzle schema to the connected database |
-| `pnpm db:generate` | Generate Drizzle migration files |
-| `pnpm db:studio` | Open Drizzle Studio database browser at `https://local.drizzle.studio` |
+| `pnpm db:push` | Push Drizzle schema to the connected database (creates/alters tables) |
+| `pnpm db:generate` | Generate Drizzle migration SQL files |
+| `pnpm db:studio` | Open Drizzle Studio at `https://local.drizzle.studio` |
 
 ---
 
-## Roadmap
+## Codebase Conventions
 
-The project is structured as an 8-day implementation plan, each day building one vertical slice of the system.
-
-| Day | Phase | Deliverable |
-|---|---|---|
-| Day 00 | Foundations | pnpm monorepo, Docker Postgres, pgvector schema, environment validation, smoke tests passing |
-| Day 01 | Env Bootstrap | Audit fixes, Zod env validation wired up, `db:push` verified, dev server live |
-| Day 02 | Data Layer | `packages/db/src/repository.ts` — all typed DB access functions (insert document, insert chunks, find similar, update status) |
-| Day 03 | Chunker + Embedder | `FixedSizeChunker` (gpt-tokenizer) + `OpenAIEmbedder` (text-embedding-3-small) with unit tests |
-| Day 04 | Retriever + Reranker | `PgVectorRetriever` (HNSW + cosine) + `HeuristicReranker` with latency assertions |
-| Day 05 | Generator | `GroqGenerator` with `ReadableStream` SSE output + integration test |
-| Day 06 | Orchestration | `ingestDocument()` and `queryDocuments()` orchestrators wiring all stages together |
-| Day 07 | API Routes | `POST /api/documents` (multipart upload) + `POST /api/chat` (SSE stream) |
-| Day 08 | Frontend | Upload dashboard + Chat UI + E2E latency verification under 800ms |
-
-Full day-by-day specs are in [`docs/roadmap/`](docs/roadmap/).
-
----
-
-## Contributing
-
-This is a portfolio project under active development. The codebase follows strict conventions:
-
-1. **Every I/O function returns `Result<T>`** — never `throw` in business logic.
+1. **Every I/O function returns `Result<T>`** — never `throw` in business logic. Errors propagate via the Result type, not exceptions.
 2. **No `any` types** — use `unknown` and narrow explicitly.
-3. **No raw SQL in application code** — all DB access goes through `repository.ts`.
-4. **Each pipeline stage is independently testable** — `rag-core` has no DB imports.
-5. **Latency-aware** — add `console.time` / `console.timeEnd` pairs in dev mode for any new pipeline stage.
+3. **No raw SQL in application code** — all DB access goes through `packages/db/src/repository.ts`.
+4. **`rag-core` has no DB imports** — it operates on domain types (`Chunk`, `RetrievedChunk`) and calls repository functions through the injected interface.
+5. **Latency-aware** — every pipeline stage includes `console.time`/`console.timeEnd` in dev mode and warns when its budget is exceeded.
+6. **No comments explaining WHAT the code does** — well-named functions and variables do that. Comments explain WHY: hidden constraints, non-obvious invariants, intentional trade-offs.
 
 ---
 
-*Project Nimbus — RAG workspace portfolio project | May 2026 | Atin Sharma*
+*Project Nimbus — RAG workspace portfolio project | Atin Sharma*
