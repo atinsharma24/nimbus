@@ -18,6 +18,7 @@
     "db:studio": "pnpm --filter @nimbus/db db:studio"
   },
   "devDependencies": {
+    "next": "14.2.35",
     "typescript": "^5.4.5"
   },
   "pnpm": {
