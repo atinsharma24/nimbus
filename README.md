@@ -6,6 +6,46 @@
 
 ---
 
+## Live Deployment
+
+| Service | URL |
+|---|---|
+| **Web app** | https://project-nimbus-inky.vercel.app |
+| **Hosting** | Vercel (Next.js + API routes as serverless functions) |
+| **Database** | Neon free tier (PostgreSQL 16 + pgvector) — *to be provisioned, see below* |
+
+### Deployment Architecture
+
+```
+GitHub (main) → Vercel CI/CD
+                    ├── Next.js frontend (static + SSR)
+                    └── API routes (/api/*) → Serverless functions
+                                               └── Neon Postgres (pgvector)
+```
+
+All compute lives on Vercel (no separate backend service needed). The only external dependency is the Postgres database.
+
+### Setting Real Credentials (post-deploy steps for the developer)
+
+The following env vars are set as **placeholders** on Vercel and must be replaced with real values via the [Vercel dashboard → Settings → Environment Variables](https://vercel.com/atinsharma24s-projects/project-nimbus/settings/environment-variables):
+
+| Variable | Where to get it | Required |
+|---|---|---|
+| `DATABASE_URL` | [neon.tech](https://neon.tech) → create project → Connection string | **Yes** |
+| `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) | **Yes** |
+| `OPENAI_API_KEY` | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) | **Yes** (embeddings) |
+| `ANTHROPIC_API_KEY` | [console.anthropic.com/keys](https://console.anthropic.com/keys) | Only if `AI_PROVIDER=anthropic` |
+
+After updating credentials, run `pnpm db:push` pointed at the production `DATABASE_URL` to push the schema (enable pgvector first: `CREATE EXTENSION IF NOT EXISTS vector;`).
+
+### Free-tier limitations
+
+- **Vercel** — serverless functions cold-start ~300 ms; 100 GB-hours/month on Hobby plan; no sleep
+- **Neon free tier** — 0.5 GB storage; compute auto-suspends after 5 min inactivity (cold-starts ~500 ms); expires after 30 days if unused
+- No rate limiting or auth is implemented — do not expose to public internet with real API keys until auth is added
+
+---
+
 ## Quick Links
 
 | Document | What it explains |
