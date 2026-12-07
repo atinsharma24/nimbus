@@ -40,6 +40,8 @@ const chatRequestSchema = z.object({
   useHyde: z.boolean().optional(),
   /** Enable query decomposition — break complex queries into sub-queries */
   useDecomposition: z.boolean().optional(),
+  /** Expand retrieved child chunks to their parent chunks (non-decomposed path only) */
+  useParentChild: z.boolean().optional(),
 });
 
 export async function POST(request: NextRequest): Promise<Response> {
@@ -54,7 +56,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.json({ error: validation.error.flatten().fieldErrors }, { status: 400 });
   }
 
-  const { query, conversationId: incomingConvId, collectionId, useHyde, useDecomposition } = validation.data;
+  const { query, conversationId: incomingConvId, collectionId, useHyde, useDecomposition, useParentChild } = validation.data;
 
   // 2. Load or create conversation + build history
   let conversationId: string;
@@ -84,10 +86,20 @@ export async function POST(request: NextRequest): Promise<Response> {
   // separately after log creation. This avoids a chicken-and-egg dependency.
   const result = useDecomposition
     ? await decomposedQueryPipeline(query, { history, collectionId, useHyde: useHyde ?? false })
-    : await queryPipeline(query, { history, collectionId, useHyde: useHyde ?? false });
+    : await queryPipeline(query, {
+        history,
+        collectionId,
+        useHyde: useHyde ?? false,
+        useParentChild: useParentChild ?? false,
+      });
   const latencyMs = Date.now() - start;
 
   if (!result.ok) {
+    if (result.error.code === 'PIPELINE_NO_CHUNKS') {
+      return NextResponse.json({
+        error: 'No matching document content was found. Upload or select a processed document and try again.',
+      }, { status: 422 });
+    }
     console.error('[api/chat] queryPipeline failed:', result.error);
     return NextResponse.json({ error: 'Failed to process query' }, { status: 500 });
   }

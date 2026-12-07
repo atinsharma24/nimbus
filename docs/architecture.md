@@ -146,7 +146,7 @@ nimbus/
 │       │   ├── embedder.ts               OpenAIEmbedder
 │       │   ├── retriever.ts              PgVectorRetriever (dense only)
 │       │   ├── hybrid-retriever.ts       HybridRetriever (dense + BM25 + RRF)
-│       │   ├── reranker.ts               HeuristicReranker
+│       │   ├── reranker.ts               RetrievalOrderReranker
 │       │   ├── generator.ts              GroqGenerator (multi-turn history)
 │       │   ├── evaluator.ts              LLMEvaluator (faithfulness + relevance)
 │       │   ├── hyde.ts                   HyDEExpander (hypothetical document embeddings)
@@ -269,8 +269,8 @@ Input: query (string), conversationId?, collectionId?, useHyde?, useDecompositio
          │         score += 1 / (60 + rank + 1)
          │  output: RetrievedChunk[] — up to topK results, sorted by RRF score
          ▼
-         │  HeuristicReranker.rerank(query, chunks)         [reranker.ts]
-         │  score = 0.7 × similarity + 0.3 × 1/(chunkIndex + 1)
+         │  RetrievalOrderReranker.rerank(query, chunks)         [reranker.ts]
+         │  Keep incoming order and scores; no position bonus
          │  Slice to RERANKED_TOP_K (default 5)
          ▼
          │  [useParentChild=true] expand child chunks → parent chunks

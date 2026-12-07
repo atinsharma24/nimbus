@@ -61,6 +61,8 @@ export class PgVectorRetriever implements Retriever {
         content: row.content,
         chunkIndex: row.chunkIndex,
         embedding: row.embedding ?? undefined,
+        // Must be preserved: queryPipeline's parent-child expansion keys off this field.
+        parentChunkId: row.parentChunkId ?? null,
         score: row.score,
       }));
 

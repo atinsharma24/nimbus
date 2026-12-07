@@ -378,7 +378,7 @@ for (const list of [denseChunks, sparseChunks]) {
 // A chunk appearing in both lists gets additive score — "double confirmed"
 ```
 
-**Output:** Up to `topK × 3` chunks sorted by RRF score — semantic matches + keyword matches combined.
+**Output:** Up to `topK` chunks sorted by RRF score — semantic matches + keyword matches combined.
 
 ---
 
@@ -386,25 +386,13 @@ for (const list of [denseChunks, sparseChunks]) {
 
 **File:** [`packages/rag-core/src/reranker.ts`](../packages/rag-core/src/reranker.ts)
 
-`HeuristicReranker.rerank(query, chunks)` applies a position-aware re-score:
+`RetrievalOrderReranker.rerank(query, chunks)` preserves the retriever's order and scores. The pipeline then selects the first `RERANKED_TOP_K` chunks (default 5). No model or position bonus is applied at this stage.
 
-```typescript
-const reranked = chunks.map((chunk) => {
-  const positionBonus = 1 / (chunk.chunkIndex + 1);
-  const finalScore = 0.7 * chunk.score + 0.3 * positionBonus;
-  return { ...chunk, score: finalScore };
-}).sort((a, b) => b.score - a.score);
+Raw RRF scores are relative ranking signals, not cosine similarities or probabilities. For example, a chunk ranked first in both retrieval lists has score `2/61`, while a chunk ranked first in only one list has score `1/61`. Their position inside the source document does not change that ordering.
 
-return ok(reranked.slice(0, RERANKED_TOP_K));  // default 5
-```
+The older `HeuristicReranker` remains available through explicit injection for compatible cosine-score experiments. Its `0.7 × score + 0.3 × positionBonus` formula must not be applied to raw RRF values: the position bonus can evict stronger retrieval matches. The default preserves the existing retrieval signal instead of inventing a calibration or claiming a measured quality gain.
 
-| Chunk | RRF Score | chunkIndex | Position Bonus | Final Score |
-|---|---|---|---|---|
-| Chunk at page 3 | 0.91 | 12 | 0.077 | 0.660 |
-| Intro chunk | 0.87 | 0 | 1.000 | 0.909 |
-| Chunk at page 5 | 0.85 | 22 | 0.043 | 0.608 |
-
-The introduction chunk jumps to first — position 0 gets a full `1.0` bonus.
+If retrieval or reranking leaves no chunks, the ordinary pipeline returns `PIPELINE_NO_CHUNKS` without document-name lookup or answer generation. Decomposition also rejects successful-empty final context; if no context survives and any sub-query stage failed, that error propagates instead. The HTTP route returns 422 with upload/selection guidance for successful-empty processing and keeps unrelated failures at 500. Upstream embedding, HyDE or decomposition calls may already have occurred.
 
 ---
 
@@ -731,7 +719,7 @@ Browser                    Next.js Server               External APIs
   │                              │──PostgreSQL BM25──────────┤ Postgres
   │                              │◀──dense + sparse chunks───┘
   │                              │  RRF fusion (in-process)
-  │                              │  HeuristicReranker (in-process)
+  │                              │  RetrievalOrderReranker (preserves RRF order)
   │                              │  [expand parents if P-C]
   │                              │                           │
   │                              │──Groq streaming──────────▶│ Groq

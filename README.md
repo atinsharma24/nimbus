@@ -46,7 +46,7 @@
 2. **Index them** — the system converts every paragraph into a mathematical representation (a "vector embedding") stored in a PostgreSQL database
 3. **Ask questions** — type a natural language question; the system finds the most relevant paragraphs and asks an AI to answer using only those paragraphs
 
-The result: an AI that knows exactly what's in your documents and can't make things up, because it can only answer from what it actually retrieved.
+The result: answers that are *grounded* in your documents. The LLM is instructed (via the system prompt) to answer only from the retrieved chunks and to say "I don't have enough information" otherwise. This **reduces** hallucination but does not eliminate it — nothing in the pipeline verifies the generated answer against the sources. An optional LLM-as-judge step scores faithfulness/relevance *after* the response is streamed, for analytics only.
 
 ---
 
@@ -202,28 +202,42 @@ POST /api/chat { query: "What are the Q3 revenues?" }
    │        → Result<number[]>  (1536-dim, L2-normalised)            │
    │                             ≈ 50ms                              │
    │                                                                  │
-   │  2. PgVectorRetriever.retrieve(queryVector, topK=10)            │
-   │        SQL: ORDER BY embedding <=> $vec LIMIT 10                │
-   │        HNSW index makes this O(log n) ≈ 20ms                   │
-   │        → Result<RetrievedChunk[]>  (10 candidates)              │
+   │  2. HybridRetriever.retrieve(queryVector, { topK=10, queryText })│
+   │        Dense leg: pgvector cosine (<=>), 3×topK candidates      │
+   │        Sparse leg: Postgres full-text ts_rank, 3×topK candidates│
+   │        Fused with Reciprocal Rank Fusion (k=60)                 │
+   │        → Result<RetrievedChunk[]>  (≤10, score = RRF score)     │
    │                                                                  │
-   │  3. HeuristicReranker.rerank(query, chunks)                     │
-   │        score = 0.7 × similarity + 0.3 × 1/(chunkIndex + 1)     │
-   │        Returns top-5 after reranking                            │
-   │        → Result<RetrievedChunk[]>  (5 best chunks)              │
-   │                             ≈ 30ms                              │
+   │  3. RetrievalOrderReranker.rerank(query, chunks)                     │
+   │        Preserve retrieval order and exact RRF scores │
+   │        Pipeline keeps the top 5                                 │
+   │        (optional: expand child chunks to parents)               │
    │                                                                  │
-   │  4. GroqGenerator.generate(query, top5Chunks)                   │
-   │        Builds a RAG prompt injecting the 5 chunks as context    │
-   │        Calls Groq llama-3.3-70b-versatile with stream: true     │
-   │        Returns Web Streams ReadableStream (SSE format)          │
-   │                             ≈ 600ms to first token              │
+   │  4. getDocumentsByIds → build citation list (one per chunk)     │
+   │                                                                  │
+   │  5. Generator.generate(query, top5Chunks, { history })          │
+   │        GroqGenerator (default) or AnthropicGenerator            │
+   │        (AI_PROVIDER=anthropic); streams SSE `data:` events      │
+   │                                                                  │
+   │  6. Append a final `{"_type":"citations", sources}` SSE event   │
    └─────────────────────────────────────────────────────────────────┘
          │
          ▼  streaming SSE response
    ChatWindow.tsx reads token by token via response.body.getReader()
    Each token appended to the message in real-time
 ```
+
+### What citations do — and don't — guarantee
+
+- The citations event lists the **chunks that were passed to the LLM as context** (document filename, chunk index, and the selected retrieval score). Source chips in the UI are deduplicated per document.
+- Citations are derived from **retrieval**, not from the answer. The model is not asked to cite `[Context N]` markers, and nothing checks that a given sentence came from a given source. A cited document was *available* to the model; it was not necessarily *used*.
+- The percentage on a source chip is the selected score × 100, not a calibrated relevance probability. The default hybrid scores are raw RRF values (at most 2/61), so a small displayed percentage does not mean low answer confidence.
+
+### Known limitations
+
+- **No semantic reranking:** the default `RetrievalOrderReranker` preserves the hybrid retriever's order and raw RRF scores. It adds no position bonus or second model pass. The older `HeuristicReranker` remains explicitly injectable for compatible cosine-score experiments; its weights are unsuitable for raw RRF scores. No answer-quality improvement has been measured.
+- **Decomposition mode** (`useDecomposition`) ignores `useParentChild`.
+- **Empty-context detection happens after retrieval:** when processing succeeds but no context remains, both paths return `PIPELINE_NO_CHUNKS` before answer generation, and chat returns HTTP 422 with upload/selection guidance. If decomposition has no usable context and any branch failed, it propagates that failure instead. Embedding, HyDE and decomposition provider work may already have happened before retrieval finishes.
 
 ### Latency Budget
 
@@ -233,7 +247,7 @@ The system targets an **800ms SLA from query submission to first streamed token*
 |---|---|---|
 | Query Embedding | 50ms | `OpenAIEmbedder.embed()` |
 | pgvector ANN Search | 20ms | HNSW index, `<=>` cosine distance |
-| Reranking | 30ms | `HeuristicReranker.rerank()` |
+| Reranking | 30ms | `RetrievalOrderReranker.rerank()` (preserves order; no model call) |
 | LLM First Token | 600ms | Groq `llama-3.3-70b-versatile`, streaming |
 | Overhead | 100ms | Next.js route handler, JSON parsing |
 | **Total** | **800ms** | Warns to console when exceeded |
@@ -308,7 +322,7 @@ if (!chunkResult.ok) return fail(chunkResult.error);  // ← only reached if par
 
 ### Hexagonal Architecture
 
-`packages/rag-core` has zero imports from `packages/db`. All RAG pipeline logic operates on plain TypeScript objects. The database is injected at the orchestration boundary, making every stage unit-testable without a real database.
+`packages/rag-core` contains no Drizzle or SQL code — it talks to the database only through the typed repository functions exported by `@nimbus/db` (the retrievers and `pipeline.ts` import them directly). Embedder, retriever, reranker and generator are injectable via options, and tests mock `@nimbus/db` at the module boundary, so pipeline stages are unit-testable without a real database.
 
 ---
 
@@ -348,18 +362,19 @@ nimbus/
 │   │       ├── repository.ts       8 typed DB functions — the only place SQL lives
 │   │       └── index.ts            Public barrel export
 │   │
-│   └── rag-core/                   RAG pipeline implementations (no DB or HTTP imports)
+│   └── rag-core/                   RAG pipeline implementations (DB access only via @nimbus/db repository)
 │       ├── src/
 │       │   ├── interfaces.ts       Strategy interfaces for all 5 pipeline stages
-│       │   ├── chunker.ts          FixedSizeChunker: 512-token windows, 64-token overlap
+│       │   ├── chunker.ts          FixedSizeChunker + ParentChildChunker
 │       │   ├── embedder.ts         OpenAIEmbedder: text-embedding-3-small + L2 normalisation
-│       │   ├── retriever.ts        PgVectorRetriever: HNSW cosine search via repository
-│       │   ├── reranker.ts         HeuristicReranker: similarity score × inverse position
-│       │   ├── generator.ts        GroqGenerator: streaming SSE via Web Streams API
+│       │   ├── retriever.ts        PgVectorRetriever: dense-only cosine search via repository
+│       │   ├── hybrid-retriever.ts HybridRetriever (default): dense + full-text, fused with RRF
+│       │   ├── reranker.ts         RetrievalOrderReranker default; optional cosine HeuristicReranker
+│       │   ├── generator.ts        GroqGenerator / AnthropicGenerator: streaming SSE
 │       │   ├── parsers.ts          MIME-routed file parsers (PDF, Markdown, plain text)
 │       │   ├── pipeline.ts         ingestDocument() + queryPipeline() orchestrators
 │       │   └── index.ts            Public barrel export
-│       └── __tests__/              39 unit tests covering all pipeline stages
+│       └── __tests__/              Vitest unit tests (external SDKs and @nimbus/db mocked)
 │
 ├── infra/
 │   ├── docker-compose.yml          PostgreSQL 16 + pgvector + Adminer
@@ -390,7 +405,7 @@ packages/db
 
 packages/rag-core
    ├── @nimbus/config      (Result<T>, Chunk, RetrievedChunk, constants)
-   └── @nimbus/db          (repository functions — injected at runtime)
+   └── @nimbus/db          (repository functions — imported directly; mocked in tests)
 ```
 
 `@nimbus/config` has no internal dependencies — it is the foundation every other package builds on.
@@ -483,10 +498,12 @@ pnpm dev
 **Verify everything works:**
 
 ```bash
-pnpm test       # 39 tests should pass
+pnpm test       # rag-core Vitest suite (see note below)
 pnpm typecheck  # no TypeScript errors across all packages
 pnpm build      # production build should succeed
 ```
+
+> `pnpm test` runs the offline suite and excludes `__tests__/smoke.test.ts`. Tests do not load `.env.local`. The separate `pnpm test:live` command explicitly opts into an OpenAI embeddings call and requires an exported API key. See the [offline quality gate and demo checklist](docs/offline-quality-gate.md) for reproducible verification and its limits.
 
 ---
 
@@ -524,7 +541,7 @@ All variables are validated at startup via Zod in `packages/config/src/env.ts`. 
 1. **Every I/O function returns `Result<T>`** — never `throw` in business logic. Errors propagate via the Result type, not exceptions.
 2. **No `any` types** — use `unknown` and narrow explicitly.
 3. **No raw SQL in application code** — all DB access goes through `packages/db/src/repository.ts`.
-4. **`rag-core` has no DB imports** — it operates on domain types (`Chunk`, `RetrievedChunk`) and calls repository functions through the injected interface.
+4. **`rag-core` has no Drizzle/SQL imports** — it operates on domain types (`Chunk`, `RetrievedChunk`) and reaches the database only through `@nimbus/db` repository functions.
 5. **Latency-aware** — every pipeline stage includes `console.time`/`console.timeEnd` in dev mode and warns when its budget is exceeded.
 6. **No comments explaining WHAT the code does** — well-named functions and variables do that. Comments explain WHY: hidden constraints, non-obvious invariants, intentional trade-offs.
 
