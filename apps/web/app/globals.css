@@ -177,3 +177,20 @@ button, a, input, textarea, select {
     text-wrap: balance;
   }
 }
+
+.workspace-shell { height: 100vh; height: 100dvh; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.md-content { overflow-wrap: anywhere; min-width: 0; }
+.md-content table { display: block; max-width: 100%; overflow-x: auto; }
+@media (max-width: 767px) {
+  input, textarea { font-size: 16px !important; }
+  button { min-height: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

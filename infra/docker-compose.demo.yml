@@ -1,0 +1,19 @@
+# Opt-in disposable stack. Does not use the development database volume or ports.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: nimbus_demo
+      POSTGRES_PASSWORD: disposable_local_only
+      POSTGRES_DB: nimbus_demo
+    ports:
+      - '127.0.0.1:55432:5432'
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./demo-init.sql:/docker-entrypoint-initdb.d/01-vector.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U nimbus_demo -d nimbus_demo']
+      interval: 5s
+      timeout: 3s
+      retries: 10

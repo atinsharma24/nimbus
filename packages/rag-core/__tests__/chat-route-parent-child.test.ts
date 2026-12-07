@@ -187,4 +187,34 @@ describe('POST /api/chat parent-child option', () => {
       errorLog.mockRestore();
     }
   });
+  it('returns a redacted terminal SSE error when the provider fails midstream', async () => {
+    mocks.queryPipeline.mockResolvedValue({ ok: true, value: {
+      topChunks: [],
+      stream: new ReadableStream({ start(controller) { controller.error(new Error('PRIVATE PROVIDER BODY')); } }),
+    } });
+    const response = await POST(request({ query: 'synthetic question' }));
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('event: error');
+    expect(body).toContain('STREAM_INTERRUPTED');
+    expect(body).not.toMatch(/PRIVATE PROVIDER BODY|\[DONE\]/);
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
+    expect(mocks.updateConversationTimestamp).not.toHaveBeenCalled();
+  });
+
+  it('does not call the provider if the user turn cannot be stored', async () => {
+    mocks.createMessage.mockResolvedValue({ ok: false, error: { code: 'DB_ERROR' } });
+    expect((await POST(request({ query: 'synthetic question' }))).status).toBe(503);
+    expect(mocks.queryPipeline).not.toHaveBeenCalled();
+  });
+
+  it('converts unexpected startup failures into redacted actionable errors', async () => {
+    mocks.queryPipeline.mockRejectedValue(new Error('SECRET SDK CONFIG'));
+    const response = await POST(request({ query: 'synthetic question' }));
+    expect(response.status).toBe(503);
+    const body = await response.text();
+    expect(body).toContain('credentials');
+    expect(body).not.toContain('SECRET SDK CONFIG');
+  });
+
 });

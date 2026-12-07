@@ -12,7 +12,7 @@
  *  - console.time guards in dev for latency budgeting
  */
 
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './client';
 import {
   documents,
@@ -761,4 +761,14 @@ export async function createQueryDecomposition(
   } finally {
     if (process.env['NODE_ENV'] === 'development') console.timeEnd('[repo] createQueryDecomposition');
   }
+}
+
+/** Atomic claim prevents two retry requests from deleting/inserting the same chunks. */
+export async function claimDocumentReindex(id: string): Promise<Result<boolean>> {
+  try {
+    const rows = await db.update(documents).set({ status: 'processing', errorMessage: null, updatedAt: new Date() })
+      .where(and(eq(documents.id, id), inArray(documents.status, ['indexed', 'failed'])))
+      .returning({ id: documents.id });
+    return { ok: true, value: rows.length === 1 };
+  } catch (cause) { return { ok: false, error: { code: 'DB_ERROR', message: 'Reindex claim failed', cause } }; }
 }

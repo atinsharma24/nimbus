@@ -92,11 +92,12 @@ export async function ingestDocument(
   if (process.env['NODE_ENV'] === 'development') console.time('[pipeline] ingestDocument');
 
   async function fail(error: AppError): Promise<Result<IngestResult>> {
-    await updateDocumentStatus(documentId, 'failed', error.message);
+    await updateDocumentStatus(documentId, 'failed', 'Indexing failed. Check readiness, provider access and retry.');
     return { ok: false, error };
   }
 
-  await updateDocumentStatus(documentId, 'processing');
+  const processing = await updateDocumentStatus(documentId, 'processing');
+  if (!processing.ok) return processing;
 
   const parseResult = await parseDocument(content, mimeType);
   if (!parseResult.ok) {
@@ -113,8 +114,9 @@ export async function ingestDocument(
 
   // Separate parent chunks (no embedding needed) from child/standard chunks (must be embedded)
   // ParentChildChunker marks child chunks with parentChunkId; standard chunkers produce no parents.
-  const chunksThatNeedEmbedding = chunks.filter((c) => !c.parentChunkId);
   const parentOnlyChunks = chunks.filter((c) => c.parentChunkId === null && chunks.some((other) => other.parentChunkId === c.id));
+
+  const chunksThatNeedEmbedding = chunks.filter((c) => !parentOnlyChunks.includes(c));
 
   const embedResult = await embedder.embedBatch(chunksThatNeedEmbedding.map((c) => c.content));
   if (!embedResult.ok) {
@@ -126,6 +128,7 @@ export async function ingestDocument(
   const embeddingMap = new Map(chunksThatNeedEmbedding.map((c, i) => [c.id, embedResult.value[i] ?? []]));
 
   const chunkRows = chunks.map((chunk) => ({
+    id: chunk.id,
     documentId: chunk.documentId,
     content: chunk.content,
     chunkIndex: chunk.chunkIndex,
@@ -139,7 +142,8 @@ export async function ingestDocument(
     return fail(insertResult.error);
   }
 
-  await updateDocumentStatus(documentId, 'indexed');
+  const indexed = await updateDocumentStatus(documentId, 'indexed');
+  if (!indexed.ok) return indexed;
   if (process.env['NODE_ENV'] === 'development') console.timeEnd('[pipeline] ingestDocument');
 
   return { ok: true, value: { documentId, chunksCreated: chunksThatNeedEmbedding.length } };

@@ -19,6 +19,9 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 
 import { z } from 'zod';
+import { runtimeError } from '../../../lib/server/runtime-error';
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 import { queryPipeline, decomposedQueryPipeline, LLMEvaluator } from '@nimbus/rag-core';
 import { GROQ_CHAT_MODEL } from '@nimbus/config';
 import {
@@ -45,6 +48,11 @@ const chatRequestSchema = z.object({
 });
 
 export async function POST(request: NextRequest): Promise<Response> {
+  try { return await handleChat(request); }
+  catch { return runtimeError('CHAT_RUNTIME_FAILED'); }
+}
+
+async function handleChat(request: NextRequest): Promise<Response> {
   // 1. Parse and validate
   let body: unknown;
   try { body = await request.json(); } catch {
@@ -68,7 +76,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (!convResult.value) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
     conversationId = incomingConvId;
     const msgsResult = await getMessagesByConversationId(conversationId);
-    if (msgsResult.ok) history = msgsResult.value.map((m) => ({ role: m.role, content: m.content }));
+    if (!msgsResult.ok) return runtimeError('DB_HISTORY_FAILED');
+    history = msgsResult.value.map((m) => ({ role: m.role, content: m.content }));
   } else {
     const title = query.slice(0, 60) + (query.length > 60 ? '…' : '');
     const newConvResult = await createConversation({ title });
@@ -77,7 +86,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 
   // 3. Persist user message immediately
-  await createMessage({ conversationId, role: 'user', content: query });
+  const savedUser = await createMessage({ conversationId, role: 'user', content: query });
+  if (!savedUser.ok) return runtimeError('DB_MESSAGE_FAILED');
 
   // 4. Run the hybrid RAG query pipeline
   const start = Date.now();
@@ -100,8 +110,8 @@ export async function POST(request: NextRequest): Promise<Response> {
         error: 'No matching document content was found. Upload or select a processed document and try again.',
       }, { status: 422 });
     }
-    console.error('[api/chat] queryPipeline failed:', result.error);
-    return NextResponse.json({ error: 'Failed to process query' }, { status: 500 });
+    console.error('[api/chat] queryPipeline failed:');
+    return NextResponse.json({ error: 'Failed to process query' }, { status: 500, headers: { 'X-Nimbus-Action': 'Check /api/health/readiness, provider model access and quota before retrying.' } });
   }
 
   const { stream, topChunks } = result.value;
@@ -114,12 +124,13 @@ export async function POST(request: NextRequest): Promise<Response> {
     latencyMs,
     chunkCount: topChunks.length,
     citationCount: Array.from(new Set(topChunks.map((c) => c.documentId))).length,
-    model: GROQ_CHAT_MODEL,
+    model: process.env['AI_PROVIDER'] === 'anthropic' ? (process.env['ANTHROPIC_MODEL'] ?? 'claude-sonnet-4-6') : GROQ_CHAT_MODEL,
   });
   const logId = logResult.ok ? logResult.value.id : null;
 
   // 6. TransformStream: pass bytes through to client, accumulate for DB persistence
   let accumulated = '';
+  let streamFailed = false;
   const decoder = new TextDecoder();
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
@@ -128,6 +139,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       controller.enqueue(chunk);
     },
     async flush() {
+      if (streamFailed) return;
       // Extract plain text from SSE lines (skip [DONE] and citations JSON)
       const assistantContent = accumulated
         .split('\n')
@@ -142,34 +154,38 @@ export async function POST(request: NextRequest): Promise<Response> {
       }
       await updateConversationTimestamp(conversationId);
 
-      // Fire-and-forget: LLM-as-judge evaluation
-      // [INTERVIEW ANCHOR] Evaluation runs AFTER the stream closes so it never adds
-      // latency to the user's streaming experience. The scores are written to query_logs
-      // and appear in the analytics dashboard on the next page load.
+      // Keep persistence and optional evaluation within the response stream lifetime.
       if (logId && assistantContent) {
-        void (async () => {
+        await updateQueryLog(logId, { answer: assistantContent });
+        if (process.env['GROQ_API_KEY']) {
           try {
-            const evaluator = new LLMEvaluator();
-            const scores = await evaluator.evaluate(query, assistantContent, topChunks);
+            const scores = await new LLMEvaluator().evaluate(query, assistantContent, topChunks);
             await updateQueryLog(logId, {
-              answer: assistantContent,
               faithfulness: scores.faithfulness >= 0 ? scores.faithfulness : undefined,
               relevance: scores.relevance >= 0 ? scores.relevance : undefined,
             });
-          } catch (err) {
-            console.error('[api/chat] evaluation side-effect failed (non-fatal):', err);
+          } catch {
+            console.error('[api/chat] evaluation side-effect failed (non-fatal)');
           }
-        })();
+        }
       }
     },
   });
 
-  void stream.pipeTo(writable);
+  void stream.pipeTo(writable, { preventAbort: true }).catch(async () => {
+    // HTTP status is already sent. Send a redacted terminal SSE error, not a false [DONE].
+    streamFailed = true;
+    const writer = writable.getWriter();
+    try {
+      await writer.write(new TextEncoder().encode('event: error\ndata: {"code":"STREAM_INTERRUPTED","error":"Answer interrupted. Check provider access and retry."}\n\n'));
+      await writer.close();
+    } finally { writer.releaseLock(); }
+  }).catch(() => { /* Client disconnected; no raw provider error is logged. */ });
 
   return new Response(readable, {
     headers: {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'no-store',
       Connection: 'keep-alive',
       'X-Pipeline-Latency-Ms': String(latencyMs),
       'X-Conversation-Id': conversationId,

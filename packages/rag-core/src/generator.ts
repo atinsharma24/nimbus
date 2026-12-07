@@ -73,7 +73,7 @@ export class GroqGenerator implements Generator {
 
   constructor() {
     // API key is read from process.env.GROQ_API_KEY automatically by the SDK
-    this.client = new Groq();
+    this.client = new Groq({ timeout: 20000, maxRetries: 0 });
   }
 
   /**
@@ -205,7 +205,7 @@ export class AnthropicGenerator implements Generator {
   private readonly model: string;
 
   constructor(model?: string) {
-    this.client = new Anthropic();
+    this.client = new Anthropic({ timeout: 20000, maxRetries: 0 });
     this.model = model ?? process.env['ANTHROPIC_MODEL'] ?? ANTHROPIC_CHAT_MODEL;
     console.info(`[AnthropicGenerator] Active model: ${this.model}`);
   }

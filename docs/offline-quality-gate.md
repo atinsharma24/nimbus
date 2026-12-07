@@ -30,6 +30,17 @@ suite mocks model SDKs and database calls; it checks retrieval, generation adapt
 parsing, chunking, and pipeline behavior with invented fixtures. These are not
 database integration tests or evidence of live answer quality.
 
+### Recorded result for this snapshot
+
+- `pnpm test`: **106 tests passed** in a local offline run (mocked SDKs and
+  mocked `@nimbus/db`). The V1 documentation pass did not re-run it.
+- `.github/workflows/quality.yml`: has not run on GitHub yet.
+- Live integration (PostgreSQL/pgvector, OpenAI, Groq, Anthropic, browser
+  upload-to-answer): **unverified**. There are no database integration tests.
+
+When you re-run the gate, record the date, the commit, and the exact counts
+and outcomes for typecheck, test, and build alongside this entry.
+
 The environment-validation escape hatch is scoped to Vitest by its configuration.
 Next.js already skips environment validation during its production build phase.
 Runtime startup still requires correctly configured credentials and a database.
@@ -71,14 +82,20 @@ Markdown document:
 2. Ask a question supported by the document and inspect the streamed answer and
    source chips. Source chips identify supplied context; they do not prove that
    every answer sentence is correct or supported.
-3. Upload with parent-child chunking enabled, then compare chat with the parent
-   option disabled and enabled. Use the ordinary query path: decomposition does
-   not support parent expansion in the current implementation.
-4. Check a failed upload and an unavailable-provider response. Record the exact
+3. Optionally toggle HyDE and Decompose and confirm a streamed answer still
+   arrives. Do not use the "Parent chunks" toggle as a demo point: upload and
+   re-index always use `FixedSizeChunker`, so app-uploaded documents have no
+   parent chunks and the toggle has no effect. Parent-child behaviour is covered
+   only by the mocked tests. Decomposition also ignores parent expansion.
+4. Check a failed upload (for example an unsupported file type, which should
+   return HTTP 415) and an unavailable-provider response. Record the exact
    visible result and any environment blocker instead of assuming success.
+5. Remember that every answer also triggers a Groq LLM-as-judge call, so the
+   demo uses provider credits beyond the visible answer.
 
 The offline checks do not execute this checklist. Record a dated manual result
 before describing the demo as verified. The current application lacks user
 authentication/isolation and has documented retrieval and streaming limitations;
-keep a credentialed demo private. Publishing, deploying, and live provider calls
+keep a credentialed demo private. Demo authentication and separate demo
+credential configuration are pending implementation; no settings for them exist. Publishing, deploying, and live provider calls
 are separate actions from this local quality gate.

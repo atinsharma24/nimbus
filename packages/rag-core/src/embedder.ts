@@ -35,7 +35,7 @@ export class OpenAIEmbedder implements Embedder {
 
   constructor(private readonly model: string = OPENAI_EMBEDDING_MODEL) {
     // API key is read from process.env.OPENAI_API_KEY automatically by the SDK
-    this.client = new OpenAI();
+    this.client = new OpenAI({ timeout: 20000, maxRetries: 0 });
   }
 
   /**

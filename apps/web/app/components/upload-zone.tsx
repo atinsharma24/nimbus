@@ -1,201 +1,78 @@
 'use client';
 
-import { useState, useRef, useCallback } from 'react';
-import { toast } from 'sonner';
-import { Upload, CheckCircle2, XCircle, FileUp, RotateCcw } from 'lucide-react';
-
-type UploadState = 'idle' | 'uploading' | 'success' | 'error';
+import { useState, useRef, useEffect } from 'react';
+import { Upload, Loader2, CheckCircle2 } from 'lucide-react';
+import { uploadMime } from './chat-stream';
 
 interface UploadZoneProps {
   onUploadComplete?: () => void;
+  inputRef?: React.RefObject<HTMLInputElement>;
 }
 
-const SUPPORTED_TYPES = ['text/markdown', 'text/plain', 'application/pdf'];
-const SUPPORTED_EXTS = '.md,.txt,.pdf';
-
-export function UploadZone({ onUploadComplete }: UploadZoneProps) {
-  const [state, setState] = useState<UploadState>('idle');
-  const [isDragging, setIsDragging] = useState(false);
+export function UploadZone({ onUploadComplete, inputRef: externalRef }: UploadZoneProps) {
+  const localRef = useRef<HTMLInputElement>(null);
+  const inputRef = externalRef ?? localRef;
+  const busyRef = useRef(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  const [state, setState] = useState<'idle' | 'uploading' | 'success' | 'error'>('idle');
   const [filename, setFilename] = useState('');
-  const [progress, setProgress] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const progressRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [error, setError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => () => controllerRef.current?.abort(), []);
 
-  const startProgressAnimation = () => {
-    setProgress(0);
-    progressRef.current = setInterval(() => {
-      setProgress((p) => {
-        if (p >= 85) {
-          if (progressRef.current) clearInterval(progressRef.current);
-          return 85;
-        }
-        return p + Math.random() * 12;
-      });
-    }, 200);
-  };
-
-  const finishProgress = () => {
-    if (progressRef.current) clearInterval(progressRef.current);
-    setProgress(100);
-  };
-
-  const uploadFile = useCallback(
-    async (file: File) => {
-      if (!SUPPORTED_TYPES.includes(file.type)) {
-        toast.error('Unsupported file type', {
-          description: `Use PDF, Markdown, or TXT. Got: ${file.type || 'unknown'}`,
-        });
-        setState('error');
-        return;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        toast.error('File too large', { description: 'Maximum file size is 10 MB' });
-        setState('error');
-        return;
-      }
-
-      setFilename(file.name);
+  const upload = async (files: FileList | null) => {
+    if (busyRef.current || !files?.length) return;
+    setError('');
+    setFilename(files[0].name);
+    try {
+      if (files.length !== 1) throw new Error('Upload one document at a time.');
+      const file = files[0];
+      const mime = uploadMime(file);
+      busyRef.current = true;
       setState('uploading');
-      startProgressAnimation();
-
-      const toastId = `upload-${file.name}`;
-      toast.loading(`Uploading ${file.name}…`, { id: toastId });
-
+      const controller = new AbortController();
+      controllerRef.current = controller;
       const form = new FormData();
-      form.append('file', file);
-
-      try {
-        const res = await fetch('/api/documents', { method: 'POST', body: form });
-        if (!res.ok) {
-          const data = (await res.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${res.status}`);
-        }
-        finishProgress();
-        setState('success');
-        toast.success(`${file.name} uploaded`, {
-          id: toastId,
-          description: 'Indexing started — ready to query soon',
-        });
-        onUploadComplete?.();
-      } catch (err) {
-        if (progressRef.current) clearInterval(progressRef.current);
-        setProgress(0);
-        setState('error');
-        const msg = err instanceof Error ? err.message : 'Upload failed';
-        toast.error('Upload failed', { id: toastId, description: msg });
+      // Browsers sometimes report Markdown as an empty or generic MIME type.
+      form.append('file', new File([file], file.name, { type: mime }));
+      const res = await fetch('/api/documents', { method: 'POST', body: form, signal: controller.signal });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(typeof body?.error === 'string' ? body.error : `Upload failed (${res.status}). Try again.`);
       }
-    },
-    [onUploadComplete],
-  );
-
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      setIsDragging(false);
-      const file = e.dataTransfer.files[0];
-      if (file) uploadFile(file);
-    },
-    [uploadFile],
-  );
-
-  const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (file) uploadFile(file);
-      e.target.value = '';
-    },
-    [uploadFile],
-  );
-
-  const reset = () => {
-    setState('idle');
-    setFilename('');
-    setProgress(0);
+      if (!controller.signal.aborted) {
+        setState('success');
+        onUploadComplete?.();
+      }
+    } catch (err) {
+      if (!controllerRef.current?.signal.aborted) {
+        setError(err instanceof Error ? err.message : 'Upload failed. Try again.');
+        setState('error');
+      }
+    } finally {
+      busyRef.current = false;
+    }
   };
-
-  const borderClass =
-    isDragging
-      ? 'border-[var(--color-accent)] bg-[var(--color-accent-dim)] scale-[1.01]'
-      : state === 'error'
-        ? 'border-[var(--color-error)] bg-red-500/5'
-        : state === 'success'
-          ? 'border-[var(--color-success)] bg-emerald-500/5'
-          : 'border-[var(--color-border)] bg-[var(--color-surface-2)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-dim)]';
 
   return (
     <div
-      role="button"
-      tabIndex={0}
-      aria-label="Upload a document"
-      className={`relative rounded-xl border-2 border-dashed p-5 text-center transition-all duration-200 cursor-pointer select-none ${borderClass}`}
-      onClick={() => state === 'idle' && inputRef.current?.click()}
-      onKeyDown={(e) => e.key === 'Enter' && state === 'idle' && inputRef.current?.click()}
-      onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-      onDragLeave={() => setIsDragging(false)}
-      onDrop={handleDrop}
+      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => { e.preventDefault(); setDragging(false); void upload(e.dataTransfer.files); }}
+      className={`rounded-xl border-2 border-dashed p-4 text-center ${dragging ? 'border-[var(--color-accent)] bg-[var(--color-accent-dim)]' : 'border-[var(--color-border)] bg-[var(--color-surface-2)]'}`}
+      aria-busy={state === 'uploading'}
     >
-      <input ref={inputRef} type="file" accept={SUPPORTED_EXTS} className="sr-only" onChange={handleChange} />
-
-      {state === 'idle' && (
-        <>
-          <div className="mb-2.5 flex justify-center">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)]">
-              <Upload className="h-4.5 w-4.5 text-[var(--color-text-muted)]" />
-            </div>
-          </div>
-          <p className="text-xs font-medium text-[var(--color-text)]">Drop a file or click to upload</p>
-          <p className="mt-1 text-[10px] text-[var(--color-text-muted)]">PDF · Markdown · TXT — max 10 MB</p>
-        </>
-      )}
-
-      {state === 'uploading' && (
-        <>
-          <div className="mb-2 flex justify-center">
-            <FileUp className="h-5 w-5 animate-bounce text-[var(--color-accent)]" />
-          </div>
-          <p className="text-xs font-medium text-[var(--color-text)] truncate max-w-full">{filename}</p>
-          <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-[var(--color-border)]">
-            <div
-              className="h-full rounded-full bg-[var(--color-accent)] transition-all duration-300"
-              style={{ width: `${Math.min(progress, 100)}%` }}
-            />
-          </div>
-          <p className="mt-1.5 text-[10px] text-[var(--color-text-muted)]">Uploading…</p>
-        </>
-      )}
-
-      {state === 'success' && (
-        <>
-          <div className="mb-1.5 flex justify-center">
-            <CheckCircle2 className="h-6 w-6 text-[var(--color-success)]" />
-          </div>
-          <p className="text-xs font-medium text-[var(--color-success)] truncate">{filename}</p>
-          <p className="mt-0.5 text-[10px] text-[var(--color-text-muted)]">Indexing in progress…</p>
-          <button
-            onClick={(e) => { e.stopPropagation(); reset(); }}
-            className="mt-2.5 inline-flex items-center gap-1 text-[10px] text-[var(--color-text-muted)] underline hover:text-[var(--color-text)] transition-colors"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            Upload another
-          </button>
-        </>
-      )}
-
-      {state === 'error' && (
-        <>
-          <div className="mb-1.5 flex justify-center">
-            <XCircle className="h-6 w-6 text-[var(--color-error)]" />
-          </div>
-          <p className="text-xs font-medium text-[var(--color-error)]">Upload failed</p>
-          <button
-            onClick={(e) => { e.stopPropagation(); reset(); }}
-            className="mt-2.5 inline-flex items-center gap-1 text-[10px] text-[var(--color-text-muted)] underline hover:text-[var(--color-text)] transition-colors"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            Try again
-          </button>
-        </>
-      )}
+      <input ref={inputRef} type="file" aria-label="Choose a document" accept=".md,.txt,.pdf" className="sr-only" disabled={state === 'uploading'} onChange={(e) => { void upload(e.target.files); e.target.value = ''; }} />
+      <div role="status" className="text-xs text-[var(--color-text)]">
+        {state === 'uploading' ? <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-[var(--color-accent)]" /> : state === 'success' ? <CheckCircle2 className="mx-auto mb-2 h-5 w-5 text-[var(--color-success)]" /> : <Upload className="mx-auto mb-2 h-5 w-5 text-[var(--color-accent)]" />}
+        {filename && <p className="mb-1 break-words font-medium">{filename}</p>}
+        <p>{state === 'uploading' ? 'Uploading… Keep this page open.' : state === 'success' ? 'Upload accepted. Check indexing status below.' : 'Drop a file or choose a document'}</p>
+      </div>
+      {error && <p role="alert" className="mt-2 text-xs text-[var(--color-error)]">{error}</p>}
+      <button disabled={state === 'uploading'} onClick={() => inputRef.current?.click()} className="mt-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-accent)] disabled:opacity-50">
+        {state === 'success' ? 'Upload another' : state === 'error' ? 'Choose another or retry' : 'Choose file'}
+      </button>
+      <p className="mt-2 text-[10px] text-[var(--color-text-muted)]">PDF · Markdown · TXT — max 10 MB</p>
     </div>
   );
 }

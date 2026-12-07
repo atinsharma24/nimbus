@@ -19,6 +19,7 @@
  * the first real query runs at server startup time.
  */
 
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
@@ -34,8 +35,8 @@ function createClient(): DrizzleDb {
     );
   }
 
-  // prepare: false required for pgvector parameterized queries; max: 10 caps the pool
-  const pool = postgres(connectionString, { prepare: false, max: 10 });
+  // prepare: false required for pgvector parameterized queries; max: 2 caps the pool
+  const pool = postgres(connectionString, { prepare: false, max: 2, connect_timeout: 5, idle_timeout: 20, connection: { statement_timeout: 10000 } });
   return drizzle(pool, { schema });
 }
 
@@ -56,3 +57,14 @@ export const db = new Proxy({} as DrizzleDb, {
 
 // Re-export schema for convenience — callers import from '@nimbus/db' only
 export * from './schema';
+
+/** Read-only schema probe; no rows, credentials or driver details leave this boundary. */
+export async function checkDatabaseReadiness(): Promise<'ready' | 'unavailable'> {
+  try {
+    await db.execute(sql`select d.raw_content, d.error_message, c.embedding::vector(1536), c.parent_chunk_id,
+      cv.title, m.content, cl.name, dc.document_id, q.answer, qd.sub_query
+      from documents d, chunks c, conversations cv, messages m, collections cl,
+      document_collections dc, query_logs q, query_decompositions qd limit 0`);
+    return 'ready';
+  } catch { return 'unavailable'; }
+}

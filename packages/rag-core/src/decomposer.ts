@@ -47,7 +47,7 @@ export class QueryDecomposer {
   private readonly model: string;
 
   constructor(model?: string) {
-    this.client = new Groq();
+    this.client = new Groq({ timeout: 20000, maxRetries: 0 });
     this.model = model ?? GROQ_CHAT_MODEL;
   }
 

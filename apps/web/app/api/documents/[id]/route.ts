@@ -44,7 +44,7 @@ export async function GET(
     filename: doc.filename,
     status: doc.status,
     mimeType: doc.mimeType,
-    errorMessage: doc.errorMessage,
+    errorMessage: doc.status === 'failed' ? 'Indexing failed. Check readiness and retry.' : null,
     chunkCount,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
@@ -64,7 +64,7 @@ export async function DELETE(
   const result = await deleteDocument(id);
 
   if (!result.ok) {
-    console.error(`[api/documents/${id}] deleteDocument failed:`, result.error);
+    console.error(`[api/documents/${id}] deleteDocument failed:`);
     return NextResponse.json({ error: 'Failed to delete document' }, { status: 500 });
   }
 

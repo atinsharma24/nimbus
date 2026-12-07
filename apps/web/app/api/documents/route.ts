@@ -2,17 +2,13 @@
  * @module api/documents
  * @description HTTP boundary for document upload and listing.
  *
- * POST /api/documents — multipart upload → fire-and-forget ingestion
+ * POST /api/documents — multipart upload → completed ingestion
  * GET  /api/documents — list all documents for the dashboard
  *
  * [INTERVIEW ANCHOR] This is the ONLY place where Result<T> errors are
  * converted to HTTP status codes. Business logic in rag-core never touches
  * HTTP — it returns Result<T> and lets this layer decide the response.
  *
- * [INTERVIEW ANCHOR] HTTP 202 Accepted vs 201 Created:
- * 202 = "I received your request, work is in progress."
- * 201 = "The resource is fully created."
- * Returning 201 here would be wrong — the document isn't indexed yet when we respond.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -22,11 +18,14 @@ import { NextRequest, NextResponse } from 'next/server';
 // DATABASE_URL is not set in the CI/build environment.
 export const dynamic = 'force-dynamic';
 import { z } from 'zod';
-import { createDocument, listDocuments } from '@nimbus/db';
+import { runtimeError } from '../../../lib/server/runtime-error';
+export const runtime = 'nodejs';
+export const maxDuration = 60;
+import { createDocument, listDocuments, updateDocumentStatus } from '@nimbus/db';
 import { ingestDocument } from '@nimbus/rag-core';
 import type { NewDocumentRow } from '@nimbus/db';
 
-const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024; // Leave multipart headroom under Vercel request limits
 const SUPPORTED_MIME_TYPES = ['text/markdown', 'text/plain', 'application/pdf'] as const;
 
 // =====================================================================
@@ -46,7 +45,7 @@ export async function GET(): Promise<NextResponse> {
       filename: doc.filename,
       status: doc.status,
       mimeType: doc.mimeType,
-      errorMessage: doc.errorMessage,
+      errorMessage: doc.status === 'failed' ? 'Indexing failed. Check readiness and retry.' : null,
       createdAt: doc.createdAt.toISOString(),
     })),
   });
@@ -57,6 +56,8 @@ export async function GET(): Promise<NextResponse> {
 // =====================================================================
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  const length = Number(request.headers.get('content-length'));
+  if (length > MAX_FILE_SIZE_BYTES + 65536) return NextResponse.json({ error: 'Upload body too large. Maximum file size is 4MB.' }, { status: 413 });
   // 1. Parse multipart form
   let formData: FormData;
   try {
@@ -71,7 +72,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   // 2. Validate file size
-  if (file.size > MAX_FILE_SIZE_BYTES) {
+  if (file.size === 0 || file.size > MAX_FILE_SIZE_BYTES) {
     return NextResponse.json(
       { error: `File too large. Maximum size is ${MAX_FILE_SIZE_BYTES / 1024 / 1024}MB` },
       { status: 413 },
@@ -105,34 +106,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   } as NewDocumentRow);
 
   if (!docResult.ok) {
-    console.error('[api/documents] createDocument failed:', docResult.error);
-    return NextResponse.json({ error: 'Failed to create document record' }, { status: 500 });
+    return runtimeError('DB_CREATE_FAILED');
   }
 
   const document = docResult.value;
 
-  // 6. Fire-and-forget ingestion — we DO NOT await this.
-  // The document status transitions pending → processing → indexed|failed asynchronously.
-  // The client polls GET /api/documents to observe status changes.
-  //
-  // [INTERVIEW ANCHOR] void (async () => { ... })() is the idiomatic way to start a
-  // background async task in Node.js without blocking the response. The void keyword
-  // silences the "floating promise" ESLint rule since we intentionally don't await it.
-  void (async () => {
-    try {
-      await ingestDocument(document.id, buffer, mimeType);
-    } catch (err) {
-      console.error(`[api/documents] Background ingestion error for ${document.id}:`, err);
-    }
-  })();
-
-  // 7. Return 202 Accepted immediately
-  return NextResponse.json(
-    {
-      documentId: document.id,
-      filename: document.filename,
-      status: 'pending',
-    },
-    { status: 202 },
-  );
+  // Await all ingestion work before responding: serverless runtimes can freeze after return.
+  try {
+    const result = await ingestDocument(document.id, buffer, mimeType);
+    if (!result.ok) return runtimeError(result.error.code);
+  } catch {
+    await updateDocumentStatus(document.id, 'failed', 'Indexing interrupted. Check readiness and retry.');
+    return runtimeError('INGESTION_FAILED');
+  }
+  return NextResponse.json({ documentId: document.id, filename: document.filename, status: 'indexed' }, { status: 201 });
 }

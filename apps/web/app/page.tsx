@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { LayoutDashboard, MessageSquare, BarChart2, FolderOpen, X } from 'lucide-react';
+import { LayoutDashboard, MessageSquare, BarChart2, FolderOpen, X, Menu } from 'lucide-react';
 import { TooltipProvider } from './components/ui/tooltip';
 import { UploadZone } from './components/upload-zone';
 import { DocumentList } from './components/document-list';
@@ -20,8 +20,10 @@ export default function Home() {
   const [rightTab, setRightTab] = useState<RightPanelTab>('chat');
   const [refreshConversations, setRefreshConversations] = useState(0);
   const [refreshDocuments, setRefreshDocuments] = useState(0);
+  const [chatReset, setChatReset] = useState(0);
   const [commandOpen, setCommandOpen] = useState(false);
-  const uploadTriggerRef = useRef<HTMLButtonElement>(null);
+  const uploadTriggerRef = useRef<HTMLInputElement>(null);
+  const [mobileSidebar, setMobileSidebar] = useState(false);
 
   // ⌘K / Ctrl+K global keyboard shortcut
   useEffect(() => {
@@ -43,31 +45,42 @@ export default function Home() {
   const handleSelectConversation = useCallback((id: string) => {
     setActiveConversationId(id);
     setRightTab('chat');
+    setMobileSidebar(false);
   }, []);
 
   const handleNewChat = useCallback(() => {
+    setChatReset((n) => n + 1);
     setActiveConversationId(null);
     setRightTab('chat');
+    setMobileSidebar(false);
   }, []);
 
   const handleUploadTrigger = useCallback(() => {
+    setMobileSidebar(true);
     uploadTriggerRef.current?.click();
   }, []);
 
   return (
     <TooltipProvider>
-      <div className="flex h-screen w-screen overflow-hidden bg-[var(--color-bg)]">
+      <div className="workspace-shell flex w-full flex-col md:flex-row overflow-hidden bg-[var(--color-bg)]">
         {/* ⌘K Command Palette */}
         <CommandPalette
           open={commandOpen}
           onOpenChange={setCommandOpen}
           onNewChat={handleNewChat}
-          onSwitchTab={(tab) => { setRightTab(tab); setCommandOpen(false); }}
+          onSwitchTab={(tab) => { setRightTab(tab); setMobileSidebar(false); setCommandOpen(false); }}
           onUpload={handleUploadTrigger}
         />
 
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 md:hidden">
+          <span className="text-sm font-bold">Nimbus</span>
+          <button aria-controls="workspace-sidebar" aria-expanded={mobileSidebar} onClick={() => setMobileSidebar((v) => !v)} className="flex items-center gap-2 rounded-lg border border-[var(--color-border)] px-3 py-2 text-xs">
+            {mobileSidebar ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            {mobileSidebar ? 'Back to workspace' : 'Documents & history'}
+          </button>
+        </div>
         {/* ── Left sidebar ── */}
-        <aside className="flex w-[288px] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]">
+        <aside id="workspace-sidebar" aria-label="Documents and conversations" className={`${mobileSidebar ? 'flex' : 'hidden'} min-h-0 w-full flex-1 md:flex md:w-[288px] md:flex-none shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]`}>
           {/* Branding */}
           <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3 shrink-0">
             <div className="flex items-center gap-2.5">
@@ -124,8 +137,7 @@ export default function Home() {
             <div className="border-b border-[var(--color-border)] px-3 py-4 shrink-0">
               <SectionHeader title="Upload" />
               {/* Hidden trigger ref for command palette */}
-              <button ref={uploadTriggerRef} className="sr-only" tabIndex={-1} />
-              <UploadZone onUploadComplete={() => setRefreshDocuments((n) => n + 1)} />
+              <UploadZone inputRef={uploadTriggerRef} onUploadComplete={() => setRefreshDocuments((n) => n + 1)} />
             </div>
 
             {/* Documents */}
@@ -137,9 +149,9 @@ export default function Home() {
         </aside>
 
         {/* ── Right panel ── */}
-        <main className="flex flex-1 flex-col overflow-hidden bg-[var(--color-bg)]">
+        <main className={`${mobileSidebar ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 md:flex flex-col overflow-hidden bg-[var(--color-bg)]`}>
           {/* Tab bar */}
-          <div className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 shrink-0">
+          <div className="flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)] px-2 sm:px-4 gap-2 flex-wrap shrink-0">
             <div className="flex">
               <TabButton
                 active={rightTab === 'chat'}
@@ -162,6 +174,7 @@ export default function Home() {
                 <button
                   onClick={() => setActiveCollectionId(null)}
                   className="ml-0.5 rounded-full p-0.5 hover:bg-[var(--color-accent)] hover:text-white transition-colors"
+                  aria-label="Clear collection scope"
                   title="Clear collection scope"
                 >
                   <X className="h-2.5 w-2.5" />
@@ -173,6 +186,7 @@ export default function Home() {
           <div className="flex flex-1 flex-col overflow-hidden">
             {rightTab === 'chat' ? (
               <ChatWindow
+                resetTrigger={chatReset}
                 conversationId={activeConversationId}
                 onConversationCreated={handleConversationCreated}
                 collectionId={activeCollectionId}
@@ -210,6 +224,7 @@ function TabButton({
   return (
     <button
       onClick={onClick}
+      aria-pressed={active}
       className={`flex items-center gap-1.5 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
         active
           ? 'border-[var(--color-accent)] text-[var(--color-accent)]'
