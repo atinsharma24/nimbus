@@ -12,23 +12,7 @@ Let's trace what happens when a user drops a PDF onto the upload zone and clicks
 
 **File:** [`apps/web/app/components/upload-zone.tsx`](../apps/web/app/components/upload-zone.tsx)
 
-Before sending anything to the server, the `UploadZone` component does two client-side checks:
-
-```typescript
-// Check MIME type is in the allowlist
-if (!SUPPORTED_TYPES.includes(file.type)) {
-  setState('error');
-  return;
-}
-
-// Check file is under 10MB
-if (file.size > 10 * 1024 * 1024) {
-  setState('error');
-  return;
-}
-```
-
-These are UX guards only — they give instant feedback without a network round trip. The server will validate again independently.
+Before sending anything, `UploadZone` calls `uploadMime(file)`: it rejects empty files and files larger than 4 MiB, and maps PDF, Markdown and TXT extensions to MIME types. These are UX guards; the server validates independently. Sources: [`upload-zone:28–38`](../apps/web/app/components/upload-zone.tsx#L28-L38), [`chat-stream:72–78`](../apps/web/app/components/chat-stream.ts#L72-L78).
 
 Then it sends a `multipart/form-data` POST:
 
@@ -42,7 +26,7 @@ The browser state machine transitions: `idle → uploading → success/error`.
 
 ---
 
-### Step 1.2 — The API route: validate, create, fire-and-forget
+### Step 1.2 — The API route: validate, create, await ingestion
 
 **File:** [`apps/web/app/api/documents/route.ts`](../apps/web/app/api/documents/route.ts)
 
@@ -66,18 +50,19 @@ const docResult = await createDocument({ filename, mimeType, status: 'pending' }
 
 This writes one row to the `documents` table with `status = 'pending'`. Raw bytes are stored in the `raw_content` (BYTEA) column for later re-indexing without re-upload.
 
-**3. Fire-and-forget the ingestion pipeline:**
+**3. Await ingestion before responding:**
 
 ```typescript
-void (async () => {
-  await ingestDocument(document.id, buffer, mimeType);
-})();
-
-// Return 202 Accepted IMMEDIATELY — don't wait for ingestion to finish
-return NextResponse.json({ documentId: document.id, status: 'pending' }, { status: 202 });
+// Condensed from documents/route.ts:114–122; failure paths omitted here.
+const result = await ingestDocument(document.id, buffer, mimeType);
+if (!result.ok) return runtimeError(result.error.code);
+return NextResponse.json(
+  { documentId: document.id, filename: document.filename, status: 'indexed' },
+  { status: 201 },
+);
 ```
 
-The `void` keyword tells ESLint "I know this promise is not awaited, this is intentional." The browser receives the 202 response in milliseconds, while ingestion might take 5-30 seconds.
+Upload success means indexing finished; reindex likewise returns 200 indexed after completion. Both routes declare `maxDuration = 60`; an abrupt termination can leave `processing`, which reindex refuses with 409. Sources: [`upload:23,114–122`](../apps/web/app/api/documents/route.ts#L23), [`reindex:33,57–62,90–97`](../apps/web/app/api/documents/[id]/reindex/route.ts#L33).
 
 ---
 
@@ -585,9 +570,13 @@ Citation chips render below each completed assistant message, deduplicated by `d
 
 ---
 
-### Step 2.11 — Post-stream: persist + evaluate (fire-and-forget)
+A failed stream can instead terminate with `event: error` and `code: "STREAM_INTERRUPTED"`, without `[DONE]`; the client preserves partial text and shows retry guidance. Sources: [`chat:175–183`](../apps/web/app/api/chat/route.ts#L175-L183), [`client:379–410`](../apps/web/app/components/chat-window.tsx#L379-L410).
 
-After the stream ends, the `TransformStream.flush()` callback fires two background tasks — these run entirely after the response is delivered and add **zero latency** to the user's experience:
+### Step 2.11 — Stream completion: persist + evaluate
+
+After upstream tokens finish, `TransformStream.flush()` awaits persistence and optional evaluation before the response stream closes. Tokens already forwarded remain available, but completion can wait for these side effects. Evaluation requires a query-log ID, answer text and Groq key. Source: [`chat:141–171`](../apps/web/app/api/chat/route.ts#L141-L171).
+
+The following snippets illustrate the side effects; the route uses the guards and score filtering shown in the source link above.
 
 **1. Persist assistant message:**
 ```typescript
@@ -729,8 +718,8 @@ Browser                    Next.js Server               External APIs
   │◀──{"_type":"citations"...}───│◀──(stream close)──────────│
   │◀──[DONE]─────────────────────│                           │
   │                              │                           │
-  │  [stream delivered]          │──persist message──────────┐
-  │                              │──LLM-as-judge evaluate───▶│ Groq (fire-and-forget)
+  │  [tokens delivered]          │──persist message──────────┐
+  │                              │──LLM-as-judge evaluate───▶│ Groq (awaited in flush)
   │                              │◀──{faithfulness,relevance}│
   │                              │──update query_logs────────┘ Postgres
 

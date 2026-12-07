@@ -190,7 +190,7 @@ apps/web ───────────────────────�
 
 ## 4. Document Ingestion Pipeline
 
-**Trigger:** POST `/api/documents` — after the API responds 202, this runs as a fire-and-forget background task.
+**Trigger:** POST `/api/documents` awaits ingestion, then returns 201 with `status: "indexed"`. Reindex awaits ingestion and returns 200 with that status. The upload limit is 4 MiB. Sources: [`upload:28,114–122`](../apps/web/app/api/documents/route.ts#L28), [`reindex:90–97`](../apps/web/app/api/documents/[id]/reindex/route.ts#L90-L97).
 
 ### Standard ingestion (FixedSizeChunker)
 
@@ -291,9 +291,9 @@ Output: Result<QueryResult>
            .topChunks — used for LLM-as-judge evaluation (async, after stream)
 ```
 
-### Post-stream (fire-and-forget)
+### Stream completion side effects
 
-After the SSE stream closes, the chat route's `TransformStream.flush()` fires two background tasks:
+The chat route awaits persistence and optional evaluation in `TransformStream.flush()` before the response stream closes. These are within the stream lifetime, rather than detached background work. Evaluation runs only when a query-log ID, answer text and Groq key exist. Source: [`chat:141–171`](../apps/web/app/api/chat/route.ts#L141-L171). The side effects are:
 
 1. **Persist assistant message** to `messages` table
 2. **LLM-as-judge evaluation** — `LLMEvaluator.evaluate(query, answer, chunks)` calls Groq with temperature=0, returns `{ faithfulness, relevance }` scores in [0,1]. Scores are written to `query_logs` for the analytics dashboard.
@@ -526,13 +526,17 @@ query_logs ───────────────────────
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/documents` | Upload file (multipart); 202 + fire-and-forget ingestion |
+| `POST` | `/api/documents` | Upload file (multipart), max 4 MiB; 201 indexed after ingestion |
 | `GET` | `/api/documents` | List all documents with status |
 | `GET` | `/api/documents/:id` | Document detail + chunk count |
 | `DELETE` | `/api/documents/:id` | Delete document + cascade chunks; 204 |
-| `POST` | `/api/documents/:id/reindex` | Delete chunks + re-ingest from stored `raw_content` |
+| `POST` | `/api/documents/:id/reindex` | Delete chunks + re-ingest from stored `raw_content`; 200 indexed on completion |
+
+Sources for upload/reindex: [`upload:28,114–122`](../apps/web/app/api/documents/route.ts#L28), [`reindex:79–97`](../apps/web/app/api/documents/[id]/reindex/route.ts#L79-L97).
 
 ### Chat
+
+A stream failure after HTTP headers sends terminal `event: error` with `code: "STREAM_INTERRUPTED"`, without `[DONE]`. Source: [`chat:175–183`](../apps/web/app/api/chat/route.ts#L175-L183).
 
 | Method | Path | Description |
 |---|---|---|
@@ -589,7 +593,7 @@ Response headers: `X-Pipeline-Latency-Ms`, `X-Conversation-Id`
 | **Hexagonal Architecture** | All of `packages/rag-core` | Zero DB/HTTP imports — purely domain logic |
 | **Lazy Singleton via Proxy** | `packages/db/src/client.ts` | `createClient()` deferred until first property access |
 | **Fail Fast** | `packages/config/src/env.ts` | Zod validation at startup — crash with clear error on misconfiguration |
-| **Fire-and-Forget** | `apps/web/app/api/documents/route.ts` | `void (async () => { ... })()` — 202 returned immediately |
+| **Await within request** | [`apps/web/app/api/documents/route.ts:114–122`](../apps/web/app/api/documents/route.ts#L114-L122) | Await ingestion; 201 indexed on success |
 | **TransformStream Interception** | `apps/web/app/api/chat/route.ts` | Intercepts SSE bytes mid-flight to accumulate assistant text for DB |
 | **Schema-First Types** | `packages/db/src/schema.ts` | Types derived from Drizzle schema with `$inferSelect`/`$inferInsert` |
 | **RRF Fusion** | `packages/rag-core/src/hybrid-retriever.ts` | Merges dense + sparse rank lists: `score += 1/(K + rank + 1)` |

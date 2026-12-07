@@ -49,6 +49,8 @@ These are implemented in the source code. They have been exercised only through 
 
 ## Architecture
 
+Upload awaits ingestion before returning 201 with `status: "indexed"`; reindex returns 200 after completion. See [`documents/route.ts:114–122`](apps/web/app/api/documents/route.ts#L114-L122) and [`reindex/route.ts:90–97`](apps/web/app/api/documents/[id]/reindex/route.ts#L90-L97).
+
 ```
  Browser (Next.js client)
  ┌──────────────┬──────────────┬─────────────────┬──────────────┬─────────────┐
@@ -60,7 +62,7 @@ These are implemented in the source code. They have been exercised only through 
    /api/documents[/id][/reindex]   /api/chat   /api/collections[/id][/documents]
    /api/conversations[/id]         /api/analytics
         │                               │
-        │ fire-and-forget               │ awaited, then streamed
+        │ awaited before response       │ awaited, then streamed
         ▼                               ▼
  @nimbus/rag-core                 @nimbus/rag-core
  ingestDocument()                 queryPipeline() / decomposedQueryPipeline()
@@ -183,7 +185,7 @@ These tests are unit and contract tests with mocks. They show that the code path
 - **Parent-chunk toggle is a no-op for app uploads.** Upload and re-index always use `FixedSizeChunker`. `ParentChildChunker` exists and is unit-tested, but no route uses it, so documents ingested through the app have no parent chunks. Decomposition mode also ignores `useParentChild`.
 - **No semantic reranking.** The default `RetrievalOrderReranker` keeps the hybrid retriever's order and RRF scores. No answer-quality improvement has been measured.
 - **No vector or full-text indexes are created.** `db:push` creates tables only. The schema defines no HNSW index on `chunks.embedding` and no GIN full-text index, so searches scan every row. That is acceptable for a small demo, but there is no tested index-creation step.
-- **Background ingestion is in-process and fire-and-forget.** If the server restarts mid-ingestion, a document can stay `processing`, and re-index refuses `processing` documents (HTTP 409). On serverless hosts, work started after the response may be cut off.
+- **Ingestion runs within the request.** Upload and reindex await indexing, but abrupt process or request termination can still leave a document `processing`; reindex refuses that state with HTTP 409. Both routes declare `maxDuration = 60`; there is no durable recovery queue. Sources: [`upload:23,114–122`](apps/web/app/api/documents/route.ts#L23), [`reindex:33,57–62,90–97`](apps/web/app/api/documents/[id]/reindex/route.ts#L33).
 - **Extra provider calls per chat.** Every successful answer triggers a Groq LLM-as-judge call. HyDE and decomposition add more Groq calls. Groq is needed even when Anthropic generates answers.
 - **Analytics model label.** `query_logs.model` always records the Groq model name, even when Anthropic generated the answer.
 - **Empty-context handling.** If retrieval yields no usable chunks, chat returns HTTP 422 with guidance to upload or select a processed document. Embedding, HyDE, or decomposition calls may already have been made by then.

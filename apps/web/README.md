@@ -14,7 +14,7 @@ app/
 │
 ├── api/
 │   ├── documents/
-│   │   ├── route.ts         POST /api/documents  — file upload + fire-and-forget ingestion
+│   │   ├── route.ts         POST /api/documents  — file upload + awaited ingestion
 │   │   │                    GET  /api/documents  — list all documents with status
 │   │   └── [id]/
 │   │       ├── route.ts     GET  /api/documents/:id  — document detail + chunk count
@@ -248,6 +248,8 @@ serverExternalPackages: ['postgres', 'pdf-parse', '@xenova/transformers']
 
 All API routes export `export const dynamic = 'force-dynamic'` to prevent Next.js from attempting static generation at build time.
 
+Upload/reindex completion and the route-tree description above follow [`upload:114–122`](app/api/documents/route.ts#L114-L122) and [`reindex:90–97`](app/api/documents/[id]/reindex/route.ts#L90-L97).
+
 ### Interrupted chat stream
 
 HTTP 200 alone does not mean the answer completed. The server can terminate with
@@ -255,7 +257,7 @@ HTTP 200 alone does not mean the answer completed. The server can terminate with
 `[DONE]`. The client preserves partial answer text, shows local interruption
 and retry guidance, and does not render the error payload as answer text.
 EOF without `[DONE]` is also incomplete. Normal completion still permits
-citations after `[DONE]`.
+citations after `[DONE]`. Sources: [`chat route:175–183`](app/api/chat/route.ts#L175-L183), [`parser:1–52`](app/components/chat-stream.ts#L1-L52), [`client:379–410`](app/components/chat-window.tsx#L379-L410).
 
 ### Frontend helper tests
 
