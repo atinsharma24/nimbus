@@ -380,6 +380,7 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
       const apply = (events: ReturnType<ChatStreamParser['feed']>) => {
         if (controller.signal.aborted) return;
         for (const event of events) {
+          if (event.type === 'error') throw new Error(event.message);
           setMessages((prev) => prev.map((m) => m.id !== assistantId ? m : event.type === 'text'
             ? { ...m, content: m.content + event.text }
             : { ...m, citations: event.sources }));

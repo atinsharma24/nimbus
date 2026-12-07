@@ -12,7 +12,7 @@
     "dev": "pnpm --filter @nimbus/web dev",
     "build": "pnpm --filter @nimbus/web build",
     "typecheck": "pnpm -r exec tsc --noEmit",
-    "test": "pnpm --filter @nimbus/rag-core test",
+    "test": "pnpm --filter @nimbus/rag-core test && pnpm --filter @nimbus/web test",
     "test:live": "pnpm --filter @nimbus/rag-core test:live",
     "check": "pnpm typecheck && pnpm test && pnpm build",
     "lint": "pnpm -r exec eslint .",

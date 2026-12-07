@@ -5,19 +5,20 @@ export interface CitationSource {
   score: number;
 }
 
-export type ChatEvent = { type: 'text'; text: string } | { type: 'citations'; sources: CitationSource[] };
+export type ChatEvent = { type: 'text'; text: string } | { type: 'citations'; sources: CitationSource[] } | { type: 'error'; message: string };
 
 // The existing API sends raw token text in data frames, then [DONE], then citations.
 // Keep reading after [DONE]; a token may itself contain newlines or JSON-like text.
 export class ChatStreamParser {
   private buffer = '';
+  private interrupted = false;
   done = false;
 
   feed(text: string, end = false): ChatEvent[] {
     this.buffer += text;
     // Wait for the next frame marker to distinguish framing newlines from raw
     // newlines inside a token. This introduces at most one token of buffering.
-    const frames = this.buffer.split(/\r?\n\r?\n(?=data: )/);
+    const frames = this.buffer.split(/\r?\n\r?\n(?=(?:event: error\r?\n)?data: )/);
     this.buffer = frames.pop() ?? '';
     if (end && this.buffer) {
       frames.push(this.buffer.replace(/\r?\n\r?\n$/, ''));
@@ -25,6 +26,14 @@ export class ChatStreamParser {
     }
     const events: ChatEvent[] = [];
     for (const frame of frames) {
+      if (this.interrupted) continue;
+      if (/^event: error\r?\ndata: /.test(frame)) {
+        this.interrupted = true;
+        this.done = false;
+        // Display local guidance rather than arbitrary server/provider payloads.
+        events.push({ type: 'error', message: 'The response was interrupted. Any partial answer is shown above. Check provider access and retry.' });
+        continue;
+      }
       if (!frame.startsWith('data: ')) continue;
       const data = frame.slice(6);
       if (data === '[DONE]') { this.done = true; continue; }
@@ -62,7 +71,7 @@ export function conversationMarkdown(messages: ExportMessage[]): string {
 
 export function uploadMime(file: { name: string; type: string; size: number }): string {
   if (!file.size) throw new Error('This file is empty. Choose a document with content.');
-  if (file.size > 10 * 1024 * 1024) throw new Error('Maximum file size is 10 MB.');
+  if (file.size > 4 * 1024 * 1024) throw new Error('Maximum file size is 4 MiB.');
   const ext = file.name.split('.').pop()?.toLowerCase();
   const mime = ext === 'pdf' ? 'application/pdf' : ext === 'md' ? 'text/markdown' : ext === 'txt' ? 'text/plain' : '';
   if (!mime) throw new Error('Choose a PDF, Markdown (.md), or TXT file.');

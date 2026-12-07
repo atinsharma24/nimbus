@@ -32,9 +32,9 @@ test('marks an EOF without DONE as incomplete and filters malformed citation ent
 
 test('normalizes common browser MIME gaps and rejects empty, oversized or unsupported files', () => {
   assert.equal(uploadMime({ name: 'RESUME.MD', type: '', size: 10 }), 'text/markdown');
-  assert.equal(uploadMime({ name: 'resume.pdf', type: 'application/octet-stream', size: 10 * 1024 * 1024 }), 'application/pdf');
+  assert.equal(uploadMime({ name: 'resume.pdf', type: 'application/octet-stream', size: 4 * 1024 * 1024 }), 'application/pdf');
   assert.equal(uploadMime({ name: 'notes.txt', type: 'text/plain', size: 1 }), 'text/plain');
-  for (const file of [{ name: 'x.md', size: 0 }, { name: 'x.md', size: 10 * 1024 * 1024 + 1 }, { name: 'x.exe', size: 1 }]) {
+  for (const file of [{ name: 'x.md', size: 0 }, { name: 'x.md', size: 4 * 1024 * 1024 + 1 }, { name: 'x.exe', size: 1 }]) {
     assert.throws(() => uploadMime({ ...file, type: '' }));
   }
 });
@@ -57,4 +57,25 @@ test('keeps blank lines and whitespace-only tokens from the existing raw SSE pro
   events.push(...parser.feed('', true));
   assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'paragraph\n\nnext');
   assert.equal(parser.done, true);
+});
+
+// Match the terminal error emitted by api/chat after HTTP headers are sent.
+test('preserves partial text and handles a terminal SSE error at every byte boundary', () => {
+  for (const newline of ['\n', '\r\n']) {
+    for (const partial of ['', `data: Partial 👋${newline}${newline}`]) {
+      const bytes = new TextEncoder().encode(`${partial}event: error${newline}data: {"code":"STREAM_INTERRUPTED","error":"PRIVATE PROVIDER BODY"}${newline}${newline}`);
+      for (let split = 0; split <= bytes.length; split++) {
+        const parser = new ChatStreamParser();
+        const decoder = new TextDecoder();
+        const events = [...parser.feed(decoder.decode(bytes.slice(0, split), { stream: true })), ...parser.feed(decoder.decode(bytes.slice(split), { stream: true })), ...parser.feed(decoder.decode(), true)];
+        assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), partial ? 'Partial 👋' : '');
+        assert.equal(events.filter((e) => e.type === 'error').length, 1);
+        assert.match(events.find((e) => e.type === 'error').message, /interrupted/);
+        assert.doesNotMatch(JSON.stringify(events), /PRIVATE PROVIDER BODY|STREAM_INTERRUPTED|event: error/);
+        assert.equal(parser.done, false);
+        parser.feed('data: [DONE]\n\n', true);
+        assert.equal(parser.done, false);
+      }
+    }
+  }
 });

@@ -25,8 +25,8 @@
 These are implemented in the source code. They have been exercised only through the mocked tests and have not been verified against live services.
 
 **Documents**
-- Upload PDF, Markdown, or plain-text files up to 10 MB (`POST /api/documents`). The MIME type is the one the browser reports.
-- Ingestion runs in the background after the API returns `202 Accepted`: parse → 512-token chunks with 64-token overlap → OpenAI `text-embedding-3-small` (1536-dim) → store in pgvector.
+- Upload PDF, Markdown, or plain-text files up to 4 MiB (`POST /api/documents`). The UI normalizes the MIME type from supported file extensions; the server validates the supplied MIME type.
+- Upload waits for ingestion and returns `201` with `status: "indexed"` on success: parse → 512-token chunks with 64-token overlap → OpenAI `text-embedding-3-small` (1536-dim) → store in pgvector.
 - Status lifecycle `pending → processing → indexed | failed`, with UI polling.
 - Raw file bytes are stored in Postgres so you can re-index a document (`POST /api/documents/[id]/reindex`). You can also delete documents.
 
@@ -152,7 +152,7 @@ These are the variables validated by `packages/config/src/env.ts` at server runt
 | `pnpm dev` | Next.js dev server (`@nimbus/web`) |
 | `pnpm build` | Next.js production build of `@nimbus/web` (needs no DB or keys) |
 | `pnpm typecheck` | `tsc --noEmit` in every workspace package |
-| `pnpm test` | Offline Vitest suite in `@nimbus/rag-core` (`NIMBUS_LIVE_TESTS=0`, excludes `smoke.test.ts`) |
+| `pnpm test` | Offline RAG/backend Vitest suite (`NIMBUS_LIVE_TESTS=0`) followed by frontend Node tests; excludes live smoke tests |
 | `pnpm check` | `typecheck` → `test` → `build` |
 | `pnpm test:live` | **Paid network call.** Runs only `smoke.test.ts` against OpenAI and needs an exported `OPENAI_API_KEY` |
 | `pnpm db:push` / `db:generate` / `db:studio` | drizzle-kit against `DATABASE_URL`, loaded from `.env.local` unless already exported |
@@ -164,7 +164,7 @@ These are the variables validated by `packages/config/src/env.ts` at server runt
 
 | Check | Status | Scope |
 |---|---|---|
-| `pnpm test` (offline Vitest) | **106 tests recorded passing locally** for this snapshot | Mocked OpenAI, Groq, and Anthropic SDKs, mocked `@nimbus/db`, invented fixtures. Covers chunking, parsing, embedder and generator adapters, hybrid/dense retrieval logic, reranking, HyDE, decomposition, evaluator, pipeline no-context and parent-child paths, and one chat-route parent-child case |
+| `pnpm test` (offline backend + frontend) | **132 backend/RAG + 12 frontend tests passed locally, 2026-12-07** | Mocked OpenAI, Groq, and Anthropic SDKs, mocked `@nimbus/db`, invented fixtures. Covers chunking, parsing, embedder and generator adapters, hybrid/dense retrieval logic, reranking, HyDE, decomposition, evaluator, pipeline no-context and parent-child paths, and one chat-route parent-child case |
 | GitHub Actions `quality.yml` | Not yet run on GitHub | Triggers only on pull requests |
 | `pnpm test:live` (OpenAI smoke) | Not run for this release | Paid network opt-in |
 | PostgreSQL / pgvector integration | **Unverified** | No database integration tests exist |
@@ -172,7 +172,7 @@ These are the variables validated by `packages/config/src/env.ts` at server runt
 | End-to-end upload → answer in a browser | **Unverified** | Use the manual checklist in [offline-quality-gate.md](docs/offline-quality-gate.md) and record a dated result |
 | Hosted deployment | **Not attempted** | See [deployment notes](docs/deployment-guide.md) |
 
-The 106 tests are unit and contract tests with mocks. They show that the code paths behave as specified against fixtures. They do **not** show retrieval quality, answer accuracy, latency, or that the app works with a real database or real models. This documentation pass did not re-run them.
+These tests are unit and contract tests with mocks. They show that the code paths behave as specified against fixtures. They do **not** show retrieval quality, answer accuracy, latency, or that the app works with a real database or real models. The current uncommitted contract/gate patch passed `pnpm check` on Node 26.13.0; Node 20 and hosted CI remain unverified. See [cycle evidence](docs/verification/2026-12-07-contract-gate.md).
 
 ---
 

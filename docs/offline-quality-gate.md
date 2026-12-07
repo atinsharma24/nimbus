@@ -8,7 +8,7 @@ pnpm install --frozen-lockfile
 pnpm check
 ```
 
-`check` runs the root typecheck, the deterministic RAG tests, and the Next.js
+`check` runs the root typecheck, the deterministic RAG/backend and frontend helper tests, and the Next.js
 production build, in that order. The same commands run on pull requests in
 `.github/workflows/quality.yml`. Installing dependencies needs registry access;
 the subsequent checks need no database, model service, API keys, or other secrets.
@@ -22,7 +22,7 @@ pnpm test
 pnpm build
 ```
 
-`pnpm test` targets the package that owns the test runner. That package's `test`
+`pnpm test` first runs the RAG/backend suite, then the web helper suite. The RAG
 script explicitly sets `NIMBUS_LIVE_TESTS=0`, so even an inherited value of `1`
 cannot switch `pnpm test` or `pnpm check` to the live suite. Its Vitest configuration
 does not load `.env.local` and excludes `smoke.test.ts` in offline mode. The offline
@@ -30,13 +30,26 @@ suite mocks model SDKs and database calls; it checks retrieval, generation adapt
 parsing, chunking, and pipeline behavior with invented fixtures. These are not
 database integration tests or evidence of live answer quality.
 
+The frontend suite uses `scripts/test-frontend.mjs`: compile the tested helpers
+with the installed TypeScript compiler into temporary ESM files, then run
+`node --test`. This uses Node 20 APIs and needs no experimental loader or native
+TypeScript stripping. Type safety is checked by the separate root typecheck.
+The same `pnpm check` command is wired into CI on Node 20.
+
+The current upload/reindex and interrupted SSE contracts are documented in
+[the web API reference](../apps/web/README.md) and
+[backend release notes](BACKEND-RELEASE-NOTES.md). Historical walkthroughs showing
+202/background ingestion describe the earlier implementation.
+
 ### Recorded result for this snapshot
 
-- `pnpm test`: **106 tests passed** in a local offline run (mocked SDKs and
-  mocked `@nimbus/db`). The V1 documentation pass did not re-run it.
-- `.github/workflows/quality.yml`: has not run on GitHub yet.
-- Live integration (PostgreSQL/pgvector, OpenAI, Groq, Anthropic, browser
-  upload-to-answer): **unverified**. There are no database integration tests.
+- 2026-12-07, `cfba804` plus the uncommitted contract/gate patch:
+  `NEXT_TELEMETRY_DISABLED=1 pnpm check` passed on Node 26.13.0 / pnpm 10.33.4:
+  recursive typecheck, **132 backend/RAG + 12 frontend tests**, production build.
+- Full scope, warnings, failed checks and rollback are recorded in
+  [the cycle evidence](verification/2026-12-07-contract-gate.md).
+- Node 20 execution and GitHub Actions remain unverified; CI is configured for 20.
+- Live PostgreSQL/pgvector, providers and browser upload-to-answer remain unverified.
 
 When you re-run the gate, record the date, the commit, and the exact counts
 and outcomes for typecheck, test, and build alongside this entry.

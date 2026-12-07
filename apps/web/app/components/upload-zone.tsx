@@ -66,13 +66,13 @@ export function UploadZone({ onUploadComplete, inputRef: externalRef }: UploadZo
       <div role="status" className="text-xs text-[var(--color-text)]">
         {state === 'uploading' ? <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-[var(--color-accent)]" /> : state === 'success' ? <CheckCircle2 className="mx-auto mb-2 h-5 w-5 text-[var(--color-success)]" /> : <Upload className="mx-auto mb-2 h-5 w-5 text-[var(--color-accent)]" />}
         {filename && <p className="mb-1 break-words font-medium">{filename}</p>}
-        <p>{state === 'uploading' ? 'Uploading… Keep this page open.' : state === 'success' ? 'Upload accepted. Check indexing status below.' : 'Drop a file or choose a document'}</p>
+        <p>{state === 'uploading' ? 'Uploading… Keep this page open.' : state === 'success' ? 'Document indexed. Ready for questions.' : 'Drop a file or choose a document'}</p>
       </div>
       {error && <p role="alert" className="mt-2 text-xs text-[var(--color-error)]">{error}</p>}
       <button disabled={state === 'uploading'} onClick={() => inputRef.current?.click()} className="mt-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-accent)] disabled:opacity-50">
         {state === 'success' ? 'Upload another' : state === 'error' ? 'Choose another or retry' : 'Choose file'}
       </button>
-      <p className="mt-2 text-[10px] text-[var(--color-text-muted)]">PDF · Markdown · TXT — max 10 MB</p>
+      <p className="mt-2 text-[10px] text-[var(--color-text-muted)]">PDF · Markdown · TXT — max 4 MiB</p>
     </div>
   );
 }

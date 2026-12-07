@@ -113,9 +113,9 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
     try {
       const res = await fetch(`/api/documents/${doc.id}/reindex`, { method: 'POST' });
       if (res.ok) {
-        setData((prev) => prev && ({ documents: prev.documents.map((d) => d.id === doc.id ? { ...d, status: 'pending' as const, errorMessage: null } : d) }));
+        setData((prev) => prev && ({ documents: prev.documents.map((d) => d.id === doc.id ? { ...d, status: 'indexed' as const, errorMessage: null } : d) }));
         reload();
-        toast.success('Re-index started', { id: toastId, description: doc.filename });
+        toast.success('Re-index completed', { id: toastId, description: doc.filename });
       } else {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         toast.error('Re-index failed', { id: toastId, description: data.error ?? doc.filename });
