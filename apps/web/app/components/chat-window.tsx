@@ -15,14 +15,10 @@ import {
   GitBranch,
   MessageSquareDashed,
 } from 'lucide-react';
+import { ChatStreamParser, conversationMarkdown, type CitationSource } from './chat-stream';
+import { fetchJson } from './frontend-request';
+import { LoadError } from './load-error';
 import { Tooltip } from './ui/tooltip';
-
-interface CitationSource {
-  documentId: string;
-  filename: string;
-  chunkIndex: number;
-  score: number;
-}
 
 interface Message {
   id: string;
@@ -30,6 +26,12 @@ interface Message {
   content: string;
   isStreaming?: boolean;
   citations?: CitationSource[];
+  error?: string;
+}
+
+async function copyText(text: string) {
+  if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+  await navigator.clipboard.writeText(text);
 }
 
 /* ── Copy button ── */
@@ -37,10 +39,10 @@ function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
 
   const copy = () => {
-    navigator.clipboard.writeText(text).then(() => {
+    copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    }).catch(() => toast.error('Could not copy. Select and copy the text manually.'));
   };
 
   return (
@@ -106,44 +108,33 @@ function MarkdownContent({ content }: { content: string }) {
   );
 }
 
-/* ── Citation chips with stagger animation ── */
+/* ── Retrieved sources from the stream ── */
 function CitationChips({ citations }: { citations: CitationSource[] }) {
-  const seen = new Set<string>();
-  const unique = citations.filter((c) => {
-    if (seen.has(c.documentId)) return false;
-    seen.add(c.documentId);
-    return true;
-  });
-
+  const documents = Array.from(new Map(citations.map((c) => [c.documentId, c])).values());
   return (
-    <motion.div
-      className="mt-2.5 flex flex-wrap gap-1.5"
-      initial="hidden"
-      animate="visible"
-      variants={{ visible: { transition: { staggerChildren: 0.06 } } }}
-    >
-      {unique.map((c) => (
-        <motion.span
-          key={c.documentId}
-          variants={{ hidden: { opacity: 0, scale: 0.85 }, visible: { opacity: 1, scale: 1 } }}
-          title={`${c.filename} — relevance ${(c.score * 100).toFixed(0)}%`}
-          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 text-[10px] text-[var(--color-text-muted)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
-        >
-          <FileText className="h-2.5 w-2.5 shrink-0 text-[var(--color-accent)]" />
-          <span className="max-w-[120px] truncate font-medium">{c.filename}</span>
-          <span className="rounded-full bg-[var(--color-accent-dim)] px-1 text-[var(--color-accent)]">
-            {(c.score * 100).toFixed(0)}%
+    <div className="mt-2.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-2 text-xs text-[var(--color-text-muted)]">
+      <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Source documents">
+        {documents.map((c) => (
+          <span key={c.documentId} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--color-border)] px-2.5 py-1">
+            <FileText className="h-3 w-3 shrink-0 text-[var(--color-accent)]" />
+            <span className="break-all font-medium">{c.filename}</span>
           </span>
-        </motion.span>
-      ))}
-    </motion.div>
+        ))}
+      </div>
+      <details className="mt-2">
+        <summary className="cursor-pointer text-[var(--color-accent)]">View {citations.length} retrieved chunk{citations.length === 1 ? '' : 's'}</summary>
+      <ul className="mt-2 space-y-1 break-words">
+        {citations.map((c, i) => <li key={`${c.documentId}-${c.chunkIndex}-${i}`}>{c.filename} · chunk {c.chunkIndex + 1}</li>)}
+      </ul>
+      <p className="mt-2">Retrieved context, not a guarantee that every claim is supported.</p>
+      </details>
+    </div>
   );
 }
 
 /* ── Message bubble with entrance animation ── */
 function MessageBubble({ message }: { message: Message }) {
   const isUser = message.role === 'user';
-  const [showCopy, setShowCopy] = useState(false);
 
   return (
     <motion.div
@@ -151,10 +142,8 @@ function MessageBubble({ message }: { message: Message }) {
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.22, ease: 'easeOut' }}
       className={`group flex ${isUser ? 'justify-end' : 'justify-start'}`}
-      onMouseEnter={() => setShowCopy(true)}
-      onMouseLeave={() => setShowCopy(false)}
     >
-      <div className="relative max-w-[85%]">
+      <div className="relative min-w-0 max-w-[92%] sm:max-w-[85%]">
         <div
           className={`rounded-2xl px-4 py-2.5 ${
             isUser
@@ -180,23 +169,21 @@ function MessageBubble({ message }: { message: Message }) {
           )}
         </div>
 
-        {/* Copy message button (appears on hover, non-streaming only) */}
+        {/* Copy remains available to touch and keyboard users. */}
         <AnimatePresence>
-          {!message.isStreaming && showCopy && (
+          {!message.isStreaming && !!message.content && (
             <motion.div
               initial={{ opacity: 0, scale: 0.8 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.8 }}
               transition={{ duration: 0.12 }}
-              className={`absolute top-1 flex items-center ${
-                isUser ? 'right-full mr-1.5' : 'left-full ml-1.5'
-              }`}
+              className="mt-1 flex justify-end"
             >
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(message.content);
-                  toast.success('Copied to clipboard');
+                  copyText(message.content).then(() => toast.success('Copied to clipboard')).catch(() => toast.error('Could not copy. Select and copy the text manually.'));
                 }}
+                aria-label="Copy message"
                 title="Copy message"
                 className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-1 text-[var(--color-text-muted)] shadow-sm transition-colors hover:text-[var(--color-text)]"
               >
@@ -206,8 +193,9 @@ function MessageBubble({ message }: { message: Message }) {
           )}
         </AnimatePresence>
 
+        {message.error && <p role="alert" className="mt-2 text-xs text-[var(--color-error)]">{message.error} Your question is restored below; retrying sends it again.</p>}
         {/* Citation chips */}
-        {!isUser && !message.isStreaming && message.citations && message.citations.length > 0 && (
+        {!isUser && message.citations && message.citations.length > 0 && (
           <CitationChips citations={message.citations} />
         )}
       </div>
@@ -233,6 +221,7 @@ function TogglePill({
     <Tooltip content={tooltipContent} side="top" delayDuration={400}>
       <button
         onClick={onClick}
+        aria-pressed={active}
         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-medium transition-all ${
           active
             ? 'bg-[var(--color-accent)] text-white shadow-sm shadow-[var(--color-accent-dim)]'
@@ -249,7 +238,7 @@ function TogglePill({
 /* ── Empty state with float animation ── */
 function EmptyState() {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
+    <div className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-3 px-8 text-center">
       <motion.div
         animate={{ y: [0, -6, 0] }}
         transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
@@ -260,7 +249,7 @@ function EmptyState() {
       <div>
         <p className="text-sm font-semibold text-[var(--color-text)]">Ask anything about your documents</p>
         <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-          Upload a document on the left, then start a conversation here
+          Open Documents & history to upload a file, wait until it is Ready, then ask a question
         </p>
       </div>
       <motion.div
@@ -288,9 +277,10 @@ interface ChatWindowProps {
   conversationId: string | null;
   onConversationCreated: (id: string) => void;
   collectionId: string | null;
+  resetTrigger?: number;
 }
 
-export function ChatWindow({ conversationId, onConversationCreated, collectionId }: ChatWindowProps) {
+export function ChatWindow({ conversationId, onConversationCreated, collectionId, resetTrigger }: ChatWindowProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [query, setQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -298,30 +288,57 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
   const [useDecomposition, setUseDecomposition] = useState(false);
   const [useParentChild, setUseParentChild] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const followBottomRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const streamRef = useRef<AbortController | null>(null);
+  const createdIdRef = useRef<string | null>(null);
+  const sendingRef = useRef(false);
+  const lastQuestionRef = useRef('');
+
+  useEffect(() => () => streamRef.current?.abort(), []);
   useEffect(() => {
-    if (!conversationId) {
-      setMessages([]);
+    // Adopt the id returned by our own stream without reloading its partial history.
+    if (conversationId && createdIdRef.current === conversationId) {
+      createdIdRef.current = null;
       return;
     }
-    fetch(`/api/conversations/${conversationId}`)
-      .then((r) => r.json())
-      .then((data: { messages?: Array<{ id: string; role: 'user' | 'assistant'; content: string }> }) => {
-        if (data.messages) {
-          setMessages(data.messages.map((m) => ({ id: m.id, role: m.role, content: m.content })));
-        }
+    createdIdRef.current = null;
+    streamRef.current?.abort();
+    sendingRef.current = false;
+    setIsLoading(false);
+    followBottomRef.current = true;
+    setMessages([]);
+    setQuery('');
+    setHistoryError(null);
+    setHistoryLoading(!!conversationId);
+    if (!conversationId) return;
+    const controller = new AbortController();
+    fetchJson<{ messages: Message[] }>(`/api/conversations/${conversationId}`, controller.signal)
+      .then((data) => {
+        if (!Array.isArray(data.messages) || !data.messages.every((m) => m && typeof m.id === 'string' && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant'))) throw new Error('Unexpected conversation response.');
+        if (!controller.signal.aborted) setMessages(data.messages.map((m) => ({ id: m.id, role: m.role, content: m.content })));
       })
-      .catch(() => {});
-  }, [conversationId]);
+      .catch(() => { if (!controller.signal.aborted) setHistoryError('Could not load this conversation.'); })
+      .finally(() => { if (!controller.signal.aborted) setHistoryLoading(false); });
+    return () => controller.abort();
+  }, [conversationId, historyRevision, resetTrigger]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (followBottomRef.current) bottomRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [messages]);
 
   const sendMessage = useCallback(async () => {
     const text = query.trim();
-    if (!text || isLoading) return;
+    if (!text || text.length > 2000 || sendingRef.current || historyLoading || historyError) return;
+    sendingRef.current = true;
+    followBottomRef.current = true;
+    lastQuestionRef.current = text;
+    const controller = new AbortController();
+    streamRef.current = controller;
 
     const userMsg: Message = { id: crypto.randomUUID(), role: 'user', content: text };
     const assistantId = crypto.randomUUID();
@@ -343,76 +360,66 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
 
       if (!res.ok || !res.body) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error ?? `HTTP ${res.status}`);
+        throw new Error(typeof errData.error === 'string' ? errData.error : `Chat unavailable (${res.status}). Please try again.`);
       }
 
-      const latency = res.headers.get('X-Pipeline-Latency-Ms');
-      if (latency) console.info(`[chat] Pipeline latency: ${latency}ms`);
-
       const newConvId = res.headers.get('X-Conversation-Id');
-      if (newConvId && !conversationId) onConversationCreated(newConvId);
+      if (newConvId && !conversationId && !controller.signal.aborted) {
+        createdIdRef.current = newConvId;
+        onConversationCreated(newConvId);
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
-      let pendingCitations: CitationSource[] | undefined;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6);
-          if (data === '[DONE]') continue;
-
-          if (data.startsWith('{')) {
-            try {
-              const parsed = JSON.parse(data) as { _type?: string; sources?: CitationSource[] };
-              if (parsed._type === 'citations' && parsed.sources) pendingCitations = parsed.sources;
-            } catch { /* skip malformed */ }
-            continue;
-          }
-
-          setMessages((prev) =>
-            prev.map((m) => m.id === assistantId ? { ...m, content: m.content + data } : m),
-          );
+      const parser = new ChatStreamParser();
+      const apply = (events: ReturnType<ChatStreamParser['feed']>) => {
+        if (controller.signal.aborted) return;
+        for (const event of events) {
+          if (event.type === 'error') throw new Error(event.message);
+          setMessages((prev) => prev.map((m) => m.id !== assistantId ? m : event.type === 'text'
+            ? { ...m, content: m.content + event.text }
+            : { ...m, citations: event.sources }));
         }
-      }
-
-      if (pendingCitations) {
-        const citations = pendingCitations;
-        setMessages((prev) =>
-          prev.map((m) => m.id === assistantId ? { ...m, citations } : m),
-        );
+      };
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          apply(parser.feed(decoder.decode(value, { stream: true })));
+        }
+        apply(parser.feed(decoder.decode(), true));
+        if (!parser.done) throw new Error('The response was interrupted. Any partial answer is shown above.');
+      } finally {
+        reader.releaseLock();
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
+      setQuery(text);
       const msg = err instanceof Error ? err.message : 'Something went wrong';
       toast.error('Chat error', { description: msg });
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantId ? { ...m, content: `Error: ${msg}` } : m,
+          m.id === assistantId ? { ...m, error: msg } : m,
         ),
       );
     } finally {
+      if (controller.signal.aborted) return;
+      sendingRef.current = false;
       setMessages((prev) =>
         prev.map((m) => (m.id === assistantId ? { ...m, isStreaming: false } : m)),
       );
       setIsLoading(false);
       inputRef.current?.focus();
     }
-  }, [query, isLoading, conversationId, collectionId, useHyde, useDecomposition, useParentChild, onConversationCreated]);
+  }, [query, historyLoading, historyError, conversationId, collectionId, useHyde, useDecomposition, useParentChild, onConversationCreated]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       sendMessage();
     }
@@ -421,10 +428,29 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
   const activeModesCount = [useHyde, useDecomposition, useParentChild].filter(Boolean).length;
 
   return (
-    <div className="flex h-full flex-col bg-[var(--color-bg)]">
+    <div className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--color-bg)]">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-xs text-[var(--color-text-muted)]">
+        <span role="status">{historyLoading ? 'Loading conversation…' : isLoading ? 'Receiving answer…' : 'Document chat'}</span>
+        {isLoading && <button onClick={() => {
+          streamRef.current?.abort();
+          sendingRef.current = false;
+          setIsLoading(false);
+          setQuery(lastQuestionRef.current);
+          setMessages((prev) => prev.map((m) => m.isStreaming ? { ...m, isStreaming: false, error: 'Response stopped. Partial text may not be saved.' } : m));
+        }} className="rounded-md border border-[var(--color-border)] px-3 py-2">Stop response</button>}
+        <button disabled={!messages.length || isLoading || historyLoading || !!historyError} onClick={() => {
+          const url = URL.createObjectURL(new Blob([conversationMarkdown(messages)], { type: 'text/markdown;charset=utf-8' }));
+          const link = document.createElement('a');
+          link.href = url; link.download = `nimbus-conversation-${conversationId ?? 'new'}.md`; link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }} className="rounded-md border border-[var(--color-border)] px-3 py-2 text-[var(--color-accent)] disabled:opacity-40">Export Markdown</button>
+      </div>
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
-        {messages.length === 0 ? (
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 space-y-4" aria-busy={historyLoading} onScroll={(e) => {
+        const el = e.currentTarget;
+        followBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+      }}>
+        {historyError ? <LoadError message={historyError} onRetry={() => setHistoryRevision((n) => n + 1)} /> : historyLoading ? <p role="status" className="text-sm text-[var(--color-text-muted)]">Loading messages…</p> : messages.length === 0 ? (
           <EmptyState />
         ) : (
           messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
@@ -477,19 +503,23 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
             onKeyDown={handleKeyDown}
             placeholder="Ask a question… (Enter to send, Shift+Enter for newline)"
             rows={2}
-            disabled={isLoading}
-            className="flex-1 resize-none rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3.5 py-2.5 text-sm text-[var(--color-text)] placeholder-[var(--color-text-muted)] outline-none transition-colors focus:border-[var(--color-accent)] disabled:opacity-50"
+            aria-label="Ask a question about your documents"
+            maxLength={2000}
+            disabled={isLoading || historyLoading || !!historyError}
+            className="min-w-0 flex-1 resize-none rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3.5 py-2.5 text-sm text-[var(--color-text)] placeholder-[var(--color-text-muted)] outline-none transition-colors focus:border-[var(--color-accent)] disabled:opacity-50"
           />
           <button
             onClick={sendMessage}
-            disabled={isLoading || !query.trim()}
+            aria-label="Send question"
+            disabled={isLoading || historyLoading || !!historyError || !query.trim()}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-accent)] text-white shadow-sm transition-all hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Send className="h-4 w-4" />
           </button>
         </div>
         <p className="mt-1.5 text-[10px] text-[var(--color-text-muted)]">
-          Answers grounded in your uploaded documents · Hybrid retrieval · Source citations
+          {query.length}/2000 · Enter to send · Shift+Enter for a new line
+          <br />Sources identify retrieved context; verify important answers against the original documents.
         </p>
       </div>
     </div>

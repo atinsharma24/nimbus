@@ -104,6 +104,8 @@ export class HybridRetriever implements Retriever {
         content: chunk.content,
         chunkIndex: chunk.chunkIndex,
         embedding: chunk.embedding ?? undefined,
+        // Must be preserved: queryPipeline's parent-child expansion keys off this field.
+        parentChunkId: chunk.parentChunkId ?? null,
         score,
       }));
 

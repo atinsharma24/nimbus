@@ -4,6 +4,6 @@
  * Import the db client and schema types from here.
  */
 
-export { db } from './client';
+export { db, checkDatabaseReadiness } from './client';
 export * from './schema';
 export * from './repository';

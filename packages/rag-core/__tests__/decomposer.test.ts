@@ -18,7 +18,7 @@ async function getGroqMock() {
 }
 
 describe('QueryDecomposer', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => { vi.clearAllMocks(); });
 
   it('returns parsed sub-queries from a JSON array response', async () => {
     const mockCreate = await getGroqMock();

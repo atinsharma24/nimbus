@@ -56,7 +56,7 @@ export class HyDEExpander {
   private readonly numHypotheses: number;
 
   constructor(options?: HyDEOptions, embedder?: Embedder) {
-    this.client = new Groq();
+    this.client = new Groq({ timeout: 20000, maxRetries: 0 });
     this.embedder = embedder ?? new OpenAIEmbedder();
     this.model = options?.model ?? GROQ_CHAT_MODEL;
     this.numHypotheses = options?.numHypotheses ?? 1;

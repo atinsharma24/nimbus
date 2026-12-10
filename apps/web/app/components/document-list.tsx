@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useRemoteData } from './use-remote-data';
+import { LoadError } from './load-error';
 import { toast } from 'sonner';
 import { Trash2, RefreshCw, FileText, Loader2 } from 'lucide-react';
 import { AlertDialog, AlertDialogContent, AlertDialogTrigger } from './ui/alert-dialog';
@@ -71,64 +73,38 @@ interface DocumentListProps {
   refreshTrigger?: number;
 }
 
+const validDocuments = (value: { documents: DocumentItem[] }) => Array.isArray(value?.documents) && value.documents.every((d) => d && typeof d.id === 'string' && typeof d.filename === 'string' && ['pending', 'processing', 'indexed', 'failed'].includes(d.status));
+
 export function DocumentList({ refreshTrigger }: DocumentListProps) {
-  const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, setData, loading, error, reload } = useRemoteData('/api/documents', validDocuments, refreshTrigger);
+  const documents = data?.documents ?? [];
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
 
-  const fetchDocuments = useCallback(async () => {
-    try {
-      const res = await fetch('/api/documents');
-      if (!res.ok) return;
-      const data = (await res.json()) as { documents: DocumentItem[] };
-      setDocuments((prev) => {
-        data.documents.forEach((doc) => {
-          const existing = prev.find((d) => d.id === doc.id);
-          if (existing?.status === 'processing' && doc.status === 'indexed') {
-            toast.success(`${doc.filename} is ready to query`);
-          } else if (existing?.status === 'processing' && doc.status === 'failed') {
-            toast.error(`Indexing failed`, { description: doc.errorMessage ?? doc.filename });
-          }
-        });
-        return data.documents;
-      });
-    } catch {
-      // silent
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchDocuments();
-  }, [fetchDocuments, refreshTrigger]);
-
   useEffect(() => {
     const hasActive = documents.some((d) => d.status === 'pending' || d.status === 'processing');
-    if (!hasActive) return;
-    const interval = setInterval(fetchDocuments, 3000);
-    return () => clearInterval(interval);
-  }, [documents, fetchDocuments]);
+    if (!hasActive || loading) return;
+    const interval = setTimeout(reload, 3000);
+    return () => clearTimeout(interval);
+  }, [documents, reload, loading]);
 
   const handleDelete = useCallback(async (doc: DocumentItem) => {
     setDeletingId(doc.id);
-    setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
     try {
       const res = await fetch(`/api/documents/${doc.id}`, { method: 'DELETE' });
       if (res.ok || res.status === 204) {
+        setData((prev) => prev && ({ documents: prev.documents.filter((d) => d.id !== doc.id) }));
+        reload();
         toast.success('Deleted', { description: `${doc.filename} removed` });
       } else {
-        setDocuments((prev) => [doc, ...prev]);
         toast.error('Delete failed', { description: `Could not delete ${doc.filename}` });
       }
     } catch {
-      setDocuments((prev) => [doc, ...prev]);
       toast.error('Delete failed');
     } finally {
       setDeletingId(null);
     }
-  }, []);
+  }, [setData, reload]);
 
   const handleReindex = useCallback(async (doc: DocumentItem) => {
     setRetryingId(doc.id);
@@ -137,8 +113,9 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
     try {
       const res = await fetch(`/api/documents/${doc.id}/reindex`, { method: 'POST' });
       if (res.ok) {
-        setDocuments((prev) => prev.map((d) => d.id === doc.id ? { ...d, status: 'pending' } : d));
-        toast.success('Re-index started', { id: toastId, description: doc.filename });
+        setData((prev) => prev && ({ documents: prev.documents.map((d) => d.id === doc.id ? { ...d, status: 'indexed' as const, errorMessage: null } : d) }));
+        reload();
+        toast.success('Re-index completed', { id: toastId, description: doc.filename });
       } else {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         toast.error('Re-index failed', { id: toastId, description: data.error ?? doc.filename });
@@ -148,16 +125,20 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
     } finally {
       setRetryingId(null);
     }
-  }, []);
+  }, [setData, reload]);
 
-  if (loading) {
+  if (loading && !data) {
     return (
-      <div className="space-y-2">
+      <div className="space-y-2" role="status" aria-label="Loading documents">
         <SkeletonRow />
         <SkeletonRow />
       </div>
     );
   }
+
+  if (error && !data) return <LoadError message="Could not load documents." onRetry={reload} />;
+
+  if (error && documents.length === 0) return <LoadError message="Document status could not be refreshed." onRetry={reload} stale />;
 
   if (documents.length === 0) {
     return (
@@ -170,79 +151,85 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
   }
 
   return (
-    <ul className="space-y-1.5">
-      <AnimatePresence initial={false}>
-        {documents.map((doc) => (
-          <motion.li
-            key={doc.id}
-            layout
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, x: -20, transition: { duration: 0.18 } }}
-            transition={{ duration: 0.22 }}
-            className="group rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5 transition-colors hover:border-[var(--color-accent-dim)]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-muted)]" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-medium text-[var(--color-text)]" title={doc.filename}>
-                    {doc.filename}
-                  </p>
-                  {doc.status === 'failed' && doc.errorMessage && (
-                    <p className="truncate text-[10px] text-[var(--color-error)]" title={doc.errorMessage}>
-                      {doc.errorMessage}
+    <div className="space-y-2">
+      {error && <LoadError message="Document status could not be refreshed." onRetry={reload} stale />}
+      <p className="text-[10px] text-[var(--color-text-muted)]" role="status">{documents.filter((d) => d.status === 'indexed').length} of {documents.length} ready · Pending files refresh automatically</p>
+      <ul className="space-y-1.5" aria-label="Documents">
+        <AnimatePresence initial={false}>
+          {documents.map((doc) => (
+            <motion.li
+              key={doc.id}
+              layout
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, x: -20, transition: { duration: 0.18 } }}
+              transition={{ duration: 0.22 }}
+              className="group rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5 transition-colors hover:border-[var(--color-accent-dim)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-muted)]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-[var(--color-text)]" title={doc.filename}>
+                      {doc.filename}
                     </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                <StatusBadge status={doc.status} />
-
-                {doc.status !== 'processing' && (
-                  <button
-                    onClick={() => handleReindex(doc)}
-                    disabled={retryingId === doc.id}
-                    title="Re-index document"
-                    className="rounded-md p-1 text-[var(--color-text-muted)] opacity-0 transition-all group-hover:opacity-100 hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-30"
-                  >
-                    {retryingId === doc.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
+                    {doc.status === 'failed' && doc.errorMessage && (
+                      <p className="break-words text-[10px] text-[var(--color-error)]" title={doc.errorMessage}>
+                        {doc.errorMessage}
+                      </p>
                     )}
-                  </button>
-                )}
+                  </div>
+                </div>
 
-                {/* Delete with AlertDialog confirmation */}
-                <AlertDialog>
-                  <AlertDialogTrigger asChild>
+                <div className="flex shrink-0 items-center gap-1">
+                  <StatusBadge status={doc.status} />
+
+                  {(doc.status === 'indexed' || doc.status === 'failed') && (
                     <button
-                      disabled={deletingId === doc.id || doc.status === 'processing'}
-                      title={doc.status === 'processing' ? 'Cannot delete while indexing' : 'Delete document'}
-                      className="rounded-md p-1 text-[var(--color-text-muted)] opacity-0 transition-all group-hover:opacity-100 hover:bg-red-500/10 hover:text-[var(--color-error)] disabled:cursor-not-allowed disabled:opacity-30"
+                      onClick={() => handleReindex(doc)}
+                      disabled={!!retryingId || !!deletingId}
+                      aria-label={`Re-index ${doc.filename}`}
+                      title="Re-index document"
+                      className="rounded-md p-1 text-[var(--color-text-muted)] opacity-100 transition-all hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-30"
                     >
-                      {deletingId === doc.id ? (
+                      {retryingId === doc.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <RefreshCw className="h-3.5 w-3.5" />
                       )}
                     </button>
-                  </AlertDialogTrigger>
-                  <AlertDialogContent
-                    title="Delete document?"
-                    description={`"${doc.filename}" will be permanently removed along with all its indexed chunks. This cannot be undone.`}
-                    confirmLabel="Delete"
-                    confirmVariant="destructive"
-                    onConfirm={() => handleDelete(doc)}
-                  />
-                </AlertDialog>
+                  )}
+
+                  {/* Delete with AlertDialog confirmation */}
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <button
+                        aria-label={`Delete ${doc.filename}`}
+                        disabled={!!deletingId || !!retryingId || doc.status === 'processing' || doc.status === 'pending'}
+                        title={doc.status === 'processing' || doc.status === 'pending' ? 'Cannot delete while indexing' : 'Delete document'}
+                        className="rounded-md p-1 text-[var(--color-text-muted)] opacity-100 transition-all hover:bg-red-500/10 hover:text-[var(--color-error)] disabled:cursor-not-allowed disabled:opacity-30"
+                      >
+                        {deletingId === doc.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent
+                      title="Delete document?"
+                      description={`"${doc.filename}" will be permanently removed along with all its indexed chunks. This cannot be undone.`}
+                      confirmLabel="Delete"
+                      confirmVariant="destructive"
+                      onConfirm={() => handleDelete(doc)}
+                    />
+                  </AlertDialog>
+                </div>
               </div>
-            </div>
-          </motion.li>
-        ))}
-      </AnimatePresence>
-    </ul>
+            </motion.li>
+          ))}
+        </AnimatePresence>
+      </ul>
+    </div>
   );
 }

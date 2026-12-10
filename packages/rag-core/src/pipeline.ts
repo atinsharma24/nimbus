@@ -30,7 +30,7 @@ import type { Result, AppError, CitationSource, ConversationMessage, RetrievedCh
 import { FixedSizeChunker, ParentChildChunker } from './chunker';
 import { OpenAIEmbedder } from './embedder';
 import { HybridRetriever } from './hybrid-retriever';
-import { HeuristicReranker } from './reranker';
+import { RetrievalOrderReranker } from './reranker';
 import { GroqGenerator, AnthropicGenerator } from './generator';
 import { HyDEExpander } from './hyde';
 import { QueryDecomposer } from './decomposer';
@@ -92,11 +92,12 @@ export async function ingestDocument(
   if (process.env['NODE_ENV'] === 'development') console.time('[pipeline] ingestDocument');
 
   async function fail(error: AppError): Promise<Result<IngestResult>> {
-    await updateDocumentStatus(documentId, 'failed', error.message);
+    await updateDocumentStatus(documentId, 'failed', 'Indexing failed. Check readiness, provider access and retry.');
     return { ok: false, error };
   }
 
-  await updateDocumentStatus(documentId, 'processing');
+  const processing = await updateDocumentStatus(documentId, 'processing');
+  if (!processing.ok) return processing;
 
   const parseResult = await parseDocument(content, mimeType);
   if (!parseResult.ok) {
@@ -113,8 +114,9 @@ export async function ingestDocument(
 
   // Separate parent chunks (no embedding needed) from child/standard chunks (must be embedded)
   // ParentChildChunker marks child chunks with parentChunkId; standard chunkers produce no parents.
-  const chunksThatNeedEmbedding = chunks.filter((c) => !c.parentChunkId);
   const parentOnlyChunks = chunks.filter((c) => c.parentChunkId === null && chunks.some((other) => other.parentChunkId === c.id));
+
+  const chunksThatNeedEmbedding = chunks.filter((c) => !parentOnlyChunks.includes(c));
 
   const embedResult = await embedder.embedBatch(chunksThatNeedEmbedding.map((c) => c.content));
   if (!embedResult.ok) {
@@ -126,6 +128,7 @@ export async function ingestDocument(
   const embeddingMap = new Map(chunksThatNeedEmbedding.map((c, i) => [c.id, embedResult.value[i] ?? []]));
 
   const chunkRows = chunks.map((chunk) => ({
+    id: chunk.id,
     documentId: chunk.documentId,
     content: chunk.content,
     chunkIndex: chunk.chunkIndex,
@@ -139,7 +142,8 @@ export async function ingestDocument(
     return fail(insertResult.error);
   }
 
-  await updateDocumentStatus(documentId, 'indexed');
+  const indexed = await updateDocumentStatus(documentId, 'indexed');
+  if (!indexed.ok) return indexed;
   if (process.env['NODE_ENV'] === 'development') console.timeEnd('[pipeline] ingestDocument');
 
   return { ok: true, value: { documentId, chunksCreated: chunksThatNeedEmbedding.length } };
@@ -234,8 +238,7 @@ export async function queryPipeline(
 ): Promise<Result<QueryResult>> {
   const embedder = options?.embedder ?? new OpenAIEmbedder();
   const retriever = options?.retriever ?? new HybridRetriever();
-  const reranker = options?.reranker ?? new HeuristicReranker();
-  const generator = options?.generator ?? createGenerator();
+  const reranker = options?.reranker ?? new RetrievalOrderReranker();
   const topK = options?.topK ?? DEFAULT_TOP_K;
   const history = options?.history ?? [];
   const collectionId = options?.collectionId;
@@ -264,11 +267,23 @@ export async function queryPipeline(
     collectionId,
   });
   if (!retrieveResult.ok) return retrieveResult;
+  if (retrieveResult.value.length === 0) {
+    return {
+      ok: false,
+      error: { code: 'PIPELINE_NO_CHUNKS', message: 'Retrieval returned zero chunks' },
+    };
+  }
 
-  // Step 3: Rerank to get best RERANKED_TOP_K chunks
+  // Step 3: Preserve retrieval rank by default, then select RERANKED_TOP_K chunks.
   const rerankedAll = await reranker.rerank(query, retrieveResult.value);
   if (!rerankedAll.ok) return rerankedAll;
   let topChunks = rerankedAll.value.slice(0, RERANKED_TOP_K);
+  if (topChunks.length === 0) {
+    return {
+      ok: false,
+      error: { code: 'PIPELINE_NO_CHUNKS', message: 'Reranking returned zero chunks' },
+    };
+  }
 
   // Step 3b: Parent-child expansion — replace child chunks with their parent chunks.
   // [INTERVIEW ANCHOR] Only child chunks (parentChunkId != null) are expanded.
@@ -320,6 +335,8 @@ export async function queryPipeline(
   }));
 
   // Step 5: Generate streaming LLM response with conversation history
+  // Do not construct a provider client until usable document context exists.
+  const generator = options?.generator ?? createGenerator();
   const generateResult = await generator.generate(query, topChunks, { history });
   if (!generateResult.ok) return generateResult;
 
@@ -381,14 +398,14 @@ export async function decomposedQueryPipeline(
   // Then merge all chunks and generate once with the original query.
   const embedder = options?.embedder ?? new OpenAIEmbedder();
   const retriever = options?.retriever ?? new HybridRetriever();
-  const reranker = options?.reranker ?? new HeuristicReranker();
+  const reranker = options?.reranker ?? new RetrievalOrderReranker();
   const topK = options?.topK ?? DEFAULT_TOP_K;
   const collectionId = options?.collectionId;
   const useHyde = options?.useHyde ?? false;
   const history = options?.history ?? [];
 
   const subResults = await Promise.all(
-    subQueries.map(async (sq) => {
+    subQueries.map(async (sq): Promise<Result<RetrievedChunk[]>> => {
       let embedResult: Awaited<ReturnType<Embedder['embed']>>;
       if (useHyde) {
         const hyde = new HyDEExpander({}, embedder);
@@ -396,24 +413,25 @@ export async function decomposedQueryPipeline(
       } else {
         embedResult = await embedder.embed(sq);
       }
-      if (!embedResult.ok) return [];
+      if (!embedResult.ok) return embedResult;
 
       const retrieveResult = await retriever.retrieve(embedResult.value, {
         topK, queryText: sq, collectionId,
       });
-      if (!retrieveResult.ok) return [];
+      if (!retrieveResult.ok) return retrieveResult;
 
       const rerankedResult = await reranker.rerank(sq, retrieveResult.value);
-      if (!rerankedResult.ok) return [];
-      return rerankedResult.value.slice(0, RERANKED_TOP_K);
+      if (!rerankedResult.ok) return rerankedResult;
+      return { ok: true, value: rerankedResult.value.slice(0, RERANKED_TOP_K) };
     }),
   );
 
   // Step 3: Merge + deduplicate chunks across all sub-queries by chunk ID
   const seen = new Set<string>();
   const mergedChunks: RetrievedChunk[] = [];
-  for (const chunks of subResults) {
-    for (const chunk of chunks) {
+  for (const result of subResults) {
+    if (!result.ok) continue;
+    for (const chunk of result.value) {
       if (!seen.has(chunk.id)) {
         seen.add(chunk.id);
         mergedChunks.push(chunk);
@@ -427,6 +445,10 @@ export async function decomposedQueryPipeline(
     .slice(0, RERANKED_TOP_K * 2);
 
   if (topChunks.length === 0) {
+    // Promise.all preserves query order, so report the first failed branch
+    // deterministically rather than mislabelling an outage as empty search.
+    const failure = subResults.find((result) => !result.ok);
+    if (failure && !failure.ok) return failure;
     return {
       ok: false,
       error: { code: 'PIPELINE_NO_CHUNKS', message: 'Decomposed retrieval returned zero chunks' },

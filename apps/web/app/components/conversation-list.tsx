@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useRemoteData } from './use-remote-data';
+import { LoadError } from './load-error';
 import { Plus, MessageSquare } from 'lucide-react';
 
 interface ConversationItem {
@@ -17,6 +18,8 @@ interface ConversationListProps {
   refreshTrigger?: number;
 }
 
+const validConversations = (value: { conversations: ConversationItem[] }) => Array.isArray(value?.conversations) && value.conversations.every((c) => c && typeof c.id === 'string' && typeof c.title === 'string');
+
 function SkeletonItem() {
   return <div className="h-7 w-full rounded-md skeleton" />;
 }
@@ -27,29 +30,12 @@ export function ConversationList({
   onNewChat,
   refreshTrigger,
 }: ConversationListProps) {
-  const [conversations, setConversations] = useState<ConversationItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error, reload } = useRemoteData('/api/conversations', validConversations, refreshTrigger);
+  const conversations = data?.conversations ?? [];
 
-  const fetchConversations = useCallback(async () => {
-    try {
-      const res = await fetch('/api/conversations');
-      if (!res.ok) return;
-      const data = (await res.json()) as { conversations: ConversationItem[] };
-      setConversations(data.conversations);
-    } catch {
-      // silent
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchConversations();
-  }, [fetchConversations, refreshTrigger]);
-
-  if (loading) {
+  if (loading && !data) {
     return (
-      <div className="space-y-1.5">
+      <div className="space-y-1.5" role="status" aria-label="Loading conversations">
         <SkeletonItem />
         <SkeletonItem />
         <SkeletonItem />
@@ -68,7 +54,8 @@ export function ConversationList({
         New chat
       </button>
 
-      {conversations.length === 0 ? (
+      {error && <LoadError message="Could not load conversations." onRetry={reload} stale={!!data} />}
+      {!error && conversations.length === 0 ? (
         <p className="py-3 text-center text-[10px] text-[var(--color-text-muted)]">
           No conversations yet
         </p>
@@ -82,6 +69,7 @@ export function ConversationList({
                 ? 'bg-[var(--color-accent-dim)] text-[var(--color-accent)] font-medium'
                 : 'text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]'
             }`}
+            aria-current={activeId === conv.id ? "page" : undefined}
             title={conv.title}
           >
             <MessageSquare className="h-3 w-3 shrink-0 opacity-60" />

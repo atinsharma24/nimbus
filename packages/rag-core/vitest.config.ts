@@ -1,9 +1,9 @@
-import { defineConfig } from 'vitest/config';
-import { config as loadDotenv } from 'dotenv';
-import path from 'path';
+import { configDefaults, defineConfig } from 'vitest/config';
 
-// Load .env.local from project root (real keys when available)
-loadDotenv({ path: path.resolve(process.cwd(), '../../.env.local') });
+// Default tests never load local credentials or include the network smoke test.
+// Package scripts force 0 for test and 1 for test:live, so an inherited live flag
+// cannot turn the default test/check commands into a network run.
+const liveTests = process.env['NIMBUS_LIVE_TESTS'] === '1';
 
 // SKIP_ENV_VALIDATION=1 is the documented escape hatch in env.ts for test environments.
 // Without this, tests fail at module import when API keys aren't set locally.
@@ -14,5 +14,9 @@ process.env['SKIP_ENV_VALIDATION'] = '1';
 export default defineConfig({
   test: {
     environment: 'node',
+    include: liveTests ? ['__tests__/smoke.test.ts'] : configDefaults.include,
+    exclude: liveTests
+      ? configDefaults.exclude
+      : [...configDefaults.exclude, '**/smoke.test.ts'],
   },
 });

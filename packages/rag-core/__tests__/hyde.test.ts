@@ -28,7 +28,7 @@ function makeEmbedder(vector = [0.1, 0.2, 0.3]) {
 }
 
 describe('HyDEExpander', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => { vi.clearAllMocks(); });
 
   it('calls Groq to generate a hypothetical answer and embeds it', async () => {
     const mockCreate = await getGroqMock();

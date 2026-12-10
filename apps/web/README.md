@@ -14,7 +14,7 @@ app/
 │
 ├── api/
 │   ├── documents/
-│   │   ├── route.ts         POST /api/documents  — file upload + fire-and-forget ingestion
+│   │   ├── route.ts         POST /api/documents  — file upload + awaited ingestion
 │   │   │                    GET  /api/documents  — list all documents with status
 │   │   └── [id]/
 │   │       ├── route.ts     GET  /api/documents/:id  — document detail + chunk count
@@ -58,14 +58,14 @@ app/
 
 **Request:** `multipart/form-data` with a `file` field
 
-**Validation:** presence, max 10 MB, MIME types: `text/plain`, `text/markdown`, `application/pdf`
+**Validation:** presence, max 4 MiB, MIME types: `text/plain`, `text/markdown`, `application/pdf`
 
-**Response (202):**
+**Response (201, after indexing completes):**
 ```json
-{ "documentId": "uuid", "filename": "report.pdf", "status": "pending" }
+{ "documentId": "uuid", "filename": "report.pdf", "status": "indexed" }
 ```
 
-Returns 202 immediately. Ingestion runs as fire-and-forget background task.
+The request stays open until ingestion completes. Failures return redacted guidance (503); oversized files return 413.
 
 #### `GET /api/documents` — list documents
 
@@ -83,7 +83,7 @@ Deletes the document row (cascade deletes all associated chunks via FK). Returns
 
 #### `POST /api/documents/:id/reindex` — re-index from stored bytes
 
-Re-ingests a document without re-uploading: deletes existing chunks, then runs ingestion from the `raw_content` column. Returns 202.
+Re-ingests a document without re-uploading: deletes existing chunks, then runs ingestion from the `raw_content` column. Returns 200 with `status: "indexed"` after completion; pending/processing or concurrent retries return 409.
 
 ---
 
@@ -247,3 +247,22 @@ serverExternalPackages: ['postgres', 'pdf-parse', '@xenova/transformers']
 ```
 
 All API routes export `export const dynamic = 'force-dynamic'` to prevent Next.js from attempting static generation at build time.
+
+Upload/reindex completion and the route-tree description above follow [`upload:114–122`](app/api/documents/route.ts#L114-L122) and [`reindex:90–97`](app/api/documents/[id]/reindex/route.ts#L90-L97).
+
+### Interrupted chat stream
+
+HTTP 200 alone does not mean the answer completed. The server can terminate with
+`event: error` and JSON `data` containing `code: "STREAM_INTERRUPTED"`, without
+`[DONE]`. The client preserves partial answer text, shows local interruption
+and retry guidance, and does not render the error payload as answer text.
+EOF without `[DONE]` is also incomplete. Normal completion still permits
+citations after `[DONE]`. Sources: [`chat route:175–183`](app/api/chat/route.ts#L175-L183), [`parser:1–52`](app/components/chat-stream.ts#L1-L52), [`client:379–410`](app/components/chat-window.tsx#L379-L410).
+
+### Frontend helper tests
+
+Run `pnpm --filter @nimbus/web test`, or `pnpm test` for both offline suites.
+`scripts/test-frontend.mjs` uses the installed TypeScript compiler to compile the
+two dependency-free helpers in a disposable directory before running `node:test`.
+This avoids requiring native TypeScript imports unavailable in CI's Node 20.
+The root typecheck checks types separately. No new dependencies are needed.
