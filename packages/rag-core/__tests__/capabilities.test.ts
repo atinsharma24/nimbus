@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '../../../apps/web/app/api/capabilities/route';
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); });
 describe('safe runtime capabilities', () => {
   it('exposes Gemini modes without provider credentials or unsupported features', async () => {
     vi.stubEnv('AI_PROVIDER', 'gemini');
