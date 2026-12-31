@@ -1,33 +1,51 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatStreamParser, conversationMarkdown, uploadMime } from '../chat-stream.ts';
-
 const source = { documentId: 'doc-1', filename: 'Resume.md', chunkIndex: 2, score: 0.78 };
+const frame = value => 'data: ' + JSON.stringify(value) + '\n\n';
 
-test('preserves text, Unicode and citations across every byte boundary, including citations after DONE', () => {
-  const bytes = new TextEncoder().encode(`data: Hello 👋\n\ndata: {not metadata}\n\ndata: [DONE]\n\ndata: ${JSON.stringify({ _type: 'citations', sources: [source] })}\n\n`);
-  for (let split = 0; split <= bytes.length; split++) {
-    const decoder = new TextDecoder();
-    const parser = new ChatStreamParser();
-    const events = [...parser.feed(decoder.decode(bytes.slice(0, split), { stream: true })), ...parser.feed(decoder.decode(bytes.slice(split), { stream: true })), ...parser.feed(decoder.decode(), true)];
-    assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'Hello 👋{not metadata}');
-    assert.deepEqual(events.find((e) => e.type === 'citations').sources, [source]);
-    assert.equal(parser.done, true);
+test('round trips protocol-shaped multiline JSON Unicode and whitespace at every byte boundary', () => {
+  const text = 'first\nsecond\n\ndata: [DONE]\n{"value":1} 🪁  ';
+  const bytes = new TextEncoder().encode(frame({type:'delta', text}) + frame({type:'citations',sources:[source]}) + frame({type:'done'}));
+  for (let split=0; split<=bytes.length; split++) {
+    const parser=new ChatStreamParser(), decoder=new TextDecoder();
+    const events=[...parser.feed(decoder.decode(bytes.slice(0,split),{stream:true})),...parser.feed(decoder.decode(bytes.slice(split),{stream:true})),...parser.feed(decoder.decode(),true)];
+    assert.equal(events.filter(e=>e.type==='text').map(e=>e.text).join(''),text);
+    assert.deepEqual(events.find(e=>e.type==='citations').sources,[source]);
+    assert.equal(parser.done,true);
   }
 });
 
-test('preserves multiline tokens and ordinary JSON; consumes a final frame without delimiter', () => {
-  const parser = new ChatStreamParser();
-  assert.deepEqual(parser.feed('data: first\nsecond\n\ndata: {"value":1}\n\ndata: [DONE]', true), [
-    { type: 'text', text: 'first\nsecond' }, { type: 'text', text: '{"value":1}' },
-  ]);
-  assert.equal(parser.done, true);
+test('errors are terminal and provider payloads remain private', () => {
+  const parser=new ChatStreamParser();
+  const events=parser.feed(frame({type:'delta',text:'partial'})+frame({type:'error',code:'SECRET',message:'PRIVATE'})+frame({type:'done'}),true);
+  assert.equal(parser.done,false);
+  assert.equal(events[0].text,'partial');
+  assert.match(events[1].message,/interrupted/);
+  assert.doesNotMatch(JSON.stringify(events),/SECRET|PRIVATE/);
 });
 
-test('marks an EOF without DONE as incomplete and filters malformed citation entries', () => {
-  const parser = new ChatStreamParser();
-  assert.deepEqual(parser.feed(`data: ${JSON.stringify({ _type: 'citations', sources: [null, {}, source] })}\r\n\r\n`, true), [{ type: 'citations', sources: [source] }]);
-  assert.equal(parser.done, false);
+test('clean EOF and truncated completion do not imply success', () => {
+  for(const tail of ['', 'data: {"type":"done"}']) {
+    const parser=new ChatStreamParser();
+    parser.feed(frame({type:'delta',text:'partial'})+tail,true);
+    assert.equal(parser.done,false);
+  }
+});
+
+test('malformed frames fail closed and malformed source entries are filtered', () => {
+  const parser=new ChatStreamParser();
+  assert.deepEqual(parser.feed(frame({type:'citations',sources:[null,{},source]})),[{type:'citations',sources:[source]}]);
+  assert.equal(parser.feed('data: not-json\n\n')[0].type,'error');
+  parser.feed(frame({type:'done'}));
+  assert.equal(parser.done,false);
+});
+
+test('terminal completion ignores later data; CRLF is supported', () => {
+  const parser=new ChatStreamParser();
+  const events=parser.feed((frame({type:'delta',text:'hello'})+frame({type:'done'})+frame({type:'delta',text:'late'})).replaceAll('\n','\r\n'),true);
+  assert.deepEqual(events,[{type:'text',text:'hello'}]);
+  assert.equal(parser.done,true);
 });
 
 test('normalizes common browser MIME gaps and rejects empty, oversized or unsupported files', () => {
@@ -47,35 +65,4 @@ test('exports actual turns, supplied sources, and interruption notices without c
   assert.match(result, /Resume.md \(chunk 3\)/);
   assert.doesNotMatch(result, /78%/);
   assert.equal(conversationMarkdown([]), '# Nimbus conversation\n\n\n');
-});
-
-
-test('keeps blank lines and whitespace-only tokens from the existing raw SSE protocol', () => {
-  const parser = new ChatStreamParser();
-  const events = [];
-  for (const character of 'data: paragraph\n\ndata: \n\n\n\ndata: next\n\ndata: [DONE]\n\n') events.push(...parser.feed(character));
-  events.push(...parser.feed('', true));
-  assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), 'paragraph\n\nnext');
-  assert.equal(parser.done, true);
-});
-
-// Match the terminal error emitted by api/chat after HTTP headers are sent.
-test('preserves partial text and handles a terminal SSE error at every byte boundary', () => {
-  for (const newline of ['\n', '\r\n']) {
-    for (const partial of ['', `data: Partial 👋${newline}${newline}`]) {
-      const bytes = new TextEncoder().encode(`${partial}event: error${newline}data: {"code":"STREAM_INTERRUPTED","error":"PRIVATE PROVIDER BODY"}${newline}${newline}`);
-      for (let split = 0; split <= bytes.length; split++) {
-        const parser = new ChatStreamParser();
-        const decoder = new TextDecoder();
-        const events = [...parser.feed(decoder.decode(bytes.slice(0, split), { stream: true })), ...parser.feed(decoder.decode(bytes.slice(split), { stream: true })), ...parser.feed(decoder.decode(), true)];
-        assert.equal(events.filter((e) => e.type === 'text').map((e) => e.text).join(''), partial ? 'Partial 👋' : '');
-        assert.equal(events.filter((e) => e.type === 'error').length, 1);
-        assert.match(events.find((e) => e.type === 'error').message, /interrupted/);
-        assert.doesNotMatch(JSON.stringify(events), /PRIVATE PROVIDER BODY|STREAM_INTERRUPTED|event: error/);
-        assert.equal(parser.done, false);
-        parser.feed('data: [DONE]\n\n', true);
-        assert.equal(parser.done, false);
-      }
-    }
-  }
 });

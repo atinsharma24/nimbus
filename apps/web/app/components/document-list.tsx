@@ -13,6 +13,7 @@ interface DocumentItem {
   filename: string;
   status: 'pending' | 'processing' | 'indexed' | 'failed';
   mimeType: string;
+  hasIndexedContent?: boolean;
   errorMessage?: string | null;
   createdAt: string;
 }
@@ -77,12 +78,13 @@ const validDocuments = (value: { documents: DocumentItem[] }) => Array.isArray(v
 
 export function DocumentList({ refreshTrigger }: DocumentListProps) {
   const { data, setData, loading, error, reload } = useRemoteData('/api/documents', validDocuments, refreshTrigger);
-  const documents = data?.documents ?? [];
+  const documents = data?.documents;
+  const visibleDocuments = documents ?? [];
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
 
   useEffect(() => {
-    const hasActive = documents.some((d) => d.status === 'pending' || d.status === 'processing');
+    const hasActive = (documents ?? []).some((d) => d.status === 'pending' || d.status === 'processing');
     if (!hasActive || loading) return;
     const interval = setTimeout(reload, 3000);
     return () => clearTimeout(interval);
@@ -138,9 +140,9 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
 
   if (error && !data) return <LoadError message="Could not load documents." onRetry={reload} />;
 
-  if (error && documents.length === 0) return <LoadError message="Document status could not be refreshed." onRetry={reload} stale />;
+  if (error && visibleDocuments.length === 0) return <LoadError message="Document status could not be refreshed." onRetry={reload} stale />;
 
-  if (documents.length === 0) {
+  if (visibleDocuments.length === 0) {
     return (
       <div className="flex flex-col items-center gap-1.5 py-6 text-center">
         <FileText className="h-6 w-6 text-[var(--color-border)]" />
@@ -153,10 +155,10 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
   return (
     <div className="space-y-2">
       {error && <LoadError message="Document status could not be refreshed." onRetry={reload} stale />}
-      <p className="text-[10px] text-[var(--color-text-muted)]" role="status">{documents.filter((d) => d.status === 'indexed').length} of {documents.length} ready · Pending files refresh automatically</p>
+      <p className="text-[10px] text-[var(--color-text-muted)]" role="status">{visibleDocuments.filter((d) => (d.hasIndexedContent ?? d.status === 'indexed')).length} of {visibleDocuments.length} ready · Pending files refresh automatically</p>
       <ul className="space-y-1.5" aria-label="Documents">
         <AnimatePresence initial={false}>
-          {documents.map((doc) => (
+          {visibleDocuments.map((doc) => (
             <motion.li
               key={doc.id}
               layout
@@ -175,7 +177,7 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
                     </p>
                     {doc.status === 'failed' && doc.errorMessage && (
                       <p className="break-words text-[10px] text-[var(--color-error)]" title={doc.errorMessage}>
-                        {doc.errorMessage}
+                        {doc.hasIndexedContent ? 'Refresh failed; previous index is still available.' : doc.errorMessage}
                       </p>
                     )}
                   </div>
@@ -190,7 +192,7 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
                       disabled={!!retryingId || !!deletingId}
                       aria-label={`Re-index ${doc.filename}`}
                       title="Re-index document"
-                      className="rounded-md p-1 text-[var(--color-text-muted)] opacity-100 transition-all hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-30"
+                      className="flex min-h-11 min-w-11 items-center justify-center rounded-md p-1 text-[var(--color-text-muted)] opacity-100 transition-all hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       {retryingId === doc.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -207,7 +209,7 @@ export function DocumentList({ refreshTrigger }: DocumentListProps) {
                         aria-label={`Delete ${doc.filename}`}
                         disabled={!!deletingId || !!retryingId || doc.status === 'processing' || doc.status === 'pending'}
                         title={doc.status === 'processing' || doc.status === 'pending' ? 'Cannot delete while indexing' : 'Delete document'}
-                        className="rounded-md p-1 text-[var(--color-text-muted)] opacity-100 transition-all hover:bg-red-500/10 hover:text-[var(--color-error)] disabled:cursor-not-allowed disabled:opacity-30"
+                        className="flex min-h-11 min-w-11 items-center justify-center rounded-md p-1 text-[var(--color-text-muted)] opacity-100 transition-all hover:bg-red-500/10 hover:text-[var(--color-error)] disabled:cursor-not-allowed disabled:opacity-30"
                       >
                         {deletingId === doc.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />

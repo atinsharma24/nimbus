@@ -7,49 +7,44 @@ export interface CitationSource {
 
 export type ChatEvent = { type: 'text'; text: string } | { type: 'citations'; sources: CitationSource[] } | { type: 'error'; message: string };
 
-// The existing API sends raw token text in data frames, then [DONE], then citations.
-// Keep reading after [DONE]; a token may itself contain newlines or JSON-like text.
+// SSE v1: each data frame contains one JSON event. Text never becomes framing.
 export class ChatStreamParser {
   private buffer = '';
-  private interrupted = false;
+  private terminal = false;
   done = false;
 
   feed(text: string, end = false): ChatEvent[] {
     this.buffer += text;
-    // Wait for the next frame marker to distinguish framing newlines from raw
-    // newlines inside a token. This introduces at most one token of buffering.
-    const frames = this.buffer.split(/\r?\n\r?\n(?=(?:event: error\r?\n)?data: )/);
+    const frames = this.buffer.split(/\r?\n\r?\n/);
     this.buffer = frames.pop() ?? '';
-    if (end && this.buffer) {
-      frames.push(this.buffer.replace(/\r?\n\r?\n$/, ''));
+    // A truncated frame is incomplete even if it resembles a valid event.
+    if (end && this.buffer.trim()) {
       this.buffer = '';
+      if (!this.terminal) return [...this.parse(frames), ...this.fail()];
     }
+    return this.parse(frames);
+  }
+
+  private fail(): ChatEvent[] {
+    this.terminal = true;
+    this.done = false;
+    return [{ type: 'error', message: 'The response was interrupted. Any partial answer is shown above. Check provider access and retry.' }];
+  }
+
+  private parse(frames: string[]): ChatEvent[] {
     const events: ChatEvent[] = [];
     for (const frame of frames) {
-      if (this.interrupted) continue;
-      if (/^event: error\r?\ndata: /.test(frame)) {
-        this.interrupted = true;
-        this.done = false;
-        // Display local guidance rather than arbitrary server/provider payloads.
-        events.push({ type: 'error', message: 'The response was interrupted. Any partial answer is shown above. Check provider access and retry.' });
-        continue;
-      }
-      if (!frame.startsWith('data: ')) continue;
-      const data = frame.slice(6);
-      if (data === '[DONE]') { this.done = true; continue; }
+      if (this.terminal || !frame.trim() || frame.startsWith(':')) continue;
       try {
-        const parsed = JSON.parse(data);
-        if (parsed?._type === 'citations') {
-          if (Array.isArray(parsed.sources)) {
-            const sources = parsed.sources.filter((s: CitationSource) =>
-              s && typeof s.documentId === 'string' && typeof s.filename === 'string' &&
-              Number.isInteger(s.chunkIndex) && s.chunkIndex >= 0 && typeof s.score === 'number' && Number.isFinite(s.score));
-            events.push({ type: 'citations', sources });
-          }
-          continue;
-        }
-      } catch { /* Plain text tokens are expected. */ }
-      events.push({ type: 'text', text: data });
+        if (!frame.startsWith('data: ')) throw new Error('Invalid frame');
+        const value = JSON.parse(frame.slice(6));
+        if (value?.type === 'delta' && typeof value.text === 'string') events.push({ type: 'text', text: value.text });
+        else if (value?.type === 'citations' && Array.isArray(value.sources)) {
+          const sources = value.sources.filter((s: CitationSource) => s && typeof s.documentId === 'string' && typeof s.filename === 'string' && Number.isInteger(s.chunkIndex) && s.chunkIndex >= 0 && typeof s.score === 'number' && Number.isFinite(s.score));
+          events.push({ type: 'citations', sources });
+        } else if (value?.type === 'done') { this.done = true; this.terminal = true; }
+        else { events.push(...this.fail()); }
+      } catch { events.push(...this.fail()); }
     }
     return events;
   }

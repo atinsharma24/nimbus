@@ -280,7 +280,23 @@ interface ChatWindowProps {
   resetTrigger?: number;
 }
 
+interface Capabilities {
+  provider: string;
+  generationModel: string;
+  features: { hyde: boolean; decomposition: boolean; parentChild: boolean; evaluation: boolean };
+}
+
 export function ChatWindow({ conversationId, onConversationCreated, collectionId, resetTrigger }: ChatWindowProps) {
+  const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [capabilityError, setCapabilityError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchJson<Capabilities>('/api/capabilities', controller.signal).then(value => {
+      if (!value?.features || typeof value.provider !== 'string') throw new Error('Invalid capabilities');
+      if (!controller.signal.aborted) setCapabilities(value);
+    }).catch(() => { if (!controller.signal.aborted) setCapabilityError(true); });
+    return () => controller.abort();
+  }, []);
   const [messages, setMessages] = useState<Message[]>([]);
   const [query, setQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -352,9 +368,9 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
       const body: Record<string, unknown> = { query: text };
       if (conversationId) body.conversationId = conversationId;
       if (collectionId) body.collectionId = collectionId;
-      if (useHyde) body.useHyde = true;
-      if (useDecomposition) body.useDecomposition = true;
-      if (useParentChild) body.useParentChild = true;
+      if (useHyde && capabilities?.features.hyde) body.useHyde = true;
+      if (useDecomposition && capabilities?.features.decomposition) body.useDecomposition = true;
+      if (useParentChild && capabilities?.features.parentChild) body.useParentChild = true;
 
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -416,7 +432,7 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
       setIsLoading(false);
       inputRef.current?.focus();
     }
-  }, [query, historyLoading, historyError, conversationId, collectionId, useHyde, useDecomposition, useParentChild, onConversationCreated]);
+  }, [query, historyLoading, historyError, conversationId, collectionId, useHyde, useDecomposition, useParentChild, capabilities, onConversationCreated]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -437,13 +453,13 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
           setIsLoading(false);
           setQuery(lastQuestionRef.current);
           setMessages((prev) => prev.map((m) => m.isStreaming ? { ...m, isStreaming: false, error: 'Response stopped. Partial text may not be saved.' } : m));
-        }} className="rounded-md border border-[var(--color-border)] px-3 py-2">Stop response</button>}
+        }} className="min-h-11 rounded-md border border-[var(--color-border)] px-3 py-2">Stop response</button>}
         <button disabled={!messages.length || isLoading || historyLoading || !!historyError} onClick={() => {
           const url = URL.createObjectURL(new Blob([conversationMarkdown(messages)], { type: 'text/markdown;charset=utf-8' }));
           const link = document.createElement('a');
           link.href = url; link.download = `nimbus-conversation-${conversationId ?? 'new'}.md`; link.click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
-        }} className="rounded-md border border-[var(--color-border)] px-3 py-2 text-[var(--color-accent)] disabled:opacity-40">Export Markdown</button>
+        }} className="min-h-11 rounded-md border border-[var(--color-border)] px-3 py-2 text-[var(--color-accent)] disabled:opacity-40">Export Markdown</button>
       </div>
       {/* Messages */}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 space-y-4" aria-busy={historyLoading} onScroll={(e) => {
@@ -462,27 +478,29 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
       <div className="border-t border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
         {/* Retrieval mode toggles */}
         <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-          <TogglePill
+          {capabilities?.features.hyde && <TogglePill
             active={useHyde}
             onClick={() => setUseHyde((v) => !v)}
             icon={<Sparkles className="h-2.5 w-2.5" />}
             label="HyDE"
             tooltipContent="Hypothetical Document Embeddings — better recall on abstract questions"
-          />
-          <TogglePill
+          />}
+          {capabilities?.features.decomposition && <TogglePill
             active={useDecomposition}
             onClick={() => setUseDecomposition((v) => !v)}
             icon={<GitBranch className="h-2.5 w-2.5" />}
             label="Decompose"
             tooltipContent="Query decomposition — breaks complex multi-hop questions into parallel sub-queries"
-          />
-          <TogglePill
+          />}
+          {capabilities?.features.parentChild && <TogglePill
             active={useParentChild}
             onClick={() => setUseParentChild((v) => !v)}
             icon={<Layers className="h-2.5 w-2.5" />}
             label="Parent chunks"
             tooltipContent="Small-to-big retrieval — expands matched child chunks to larger parent context windows"
-          />
+          />}
+          {capabilityError && <span role="status" className="text-xs">Provider details unavailable; advanced modes are disabled.</span>}
+          {capabilities && <span className="text-xs text-[var(--color-text-muted)]">{capabilities.provider} · {capabilities.generationModel}</span>}
           {activeModesCount > 0 && (
             <motion.span
               initial={{ opacity: 0, x: -4 }}
@@ -512,7 +530,7 @@ export function ChatWindow({ conversationId, onConversationCreated, collectionId
             onClick={sendMessage}
             aria-label="Send question"
             disabled={isLoading || historyLoading || !!historyError || !query.trim()}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-accent)] text-white shadow-sm transition-all hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--color-accent)] text-white shadow-sm transition-all hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Send className="h-4 w-4" />
           </button>
