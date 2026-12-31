@@ -20,6 +20,7 @@ export const dynamic = 'force-dynamic';
 
 import { z } from 'zod';
 import { runtimeError } from '../../../lib/server/runtime-error';
+import { ChatStreamParser } from '../../components/chat-stream';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 import { queryPipeline, decomposedQueryPipeline, LLMEvaluator } from '@nimbus/rag-core';
@@ -129,24 +130,25 @@ async function handleChat(request: NextRequest): Promise<Response> {
   const logId = logResult.ok ? logResult.value.id : null;
 
   // 6. TransformStream: pass bytes through to client, accumulate for DB persistence
-  let accumulated = '';
+  let assistantContent = '';
   let streamFailed = false;
   const decoder = new TextDecoder();
+  const parser = new ChatStreamParser();
+  const collectText = (text: string, end = false) => {
+    for (const event of parser.feed(text, end)) {
+      if (event.type === 'text') assistantContent += event.text;
+      if (event.type === 'error') streamFailed = true;
+    }
+  };
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      accumulated += decoder.decode(chunk, { stream: true });
+      collectText(decoder.decode(chunk, { stream: true }));
       controller.enqueue(chunk);
     },
     async flush() {
-      if (streamFailed) return;
-      // Extract plain text from SSE lines (skip [DONE] and citations JSON)
-      const assistantContent = accumulated
-        .split('\n')
-        .filter((l) => l.startsWith('data: '))
-        .map((l) => l.slice(6))
-        .filter((d) => d !== '[DONE]' && !d.startsWith('{'))
-        .join('');
+      collectText(decoder.decode(), true);
+      if (streamFailed || !parser.done) return;
 
       // Persist assistant message
       if (assistantContent) {

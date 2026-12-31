@@ -49,6 +49,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
 }));
 
 import { POST } from '../../../apps/web/app/api/chat/route';
+import { ChatStreamParser } from '../../../apps/web/app/components/chat-stream';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const streamBody = 'data: answer\n\ndata: [DONE]\n\n';
@@ -206,6 +207,52 @@ describe('POST /api/chat parent-child option', () => {
     mocks.createMessage.mockResolvedValue({ ok: false, error: { code: 'DB_ERROR' } });
     expect((await POST(request({ query: 'synthetic question' }))).status).toBe(503);
     expect(mocks.queryPipeline).not.toHaveBeenCalled();
+  });
+
+  it('does not persist a clean EOF without the completion marker as a finished answer', async () => {
+    mocks.queryPipeline.mockResolvedValue({ ok: true, value: {
+      topChunks: [],
+      stream: new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: partial answer\n\n'));
+        controller.close();
+      } }),
+    } });
+    const response = await POST(request({ query: 'synthetic question' }));
+    expect(await response.text()).toBe('data: partial answer\n\n');
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).toHaveBeenCalledWith({
+      conversationId, role: 'user', content: 'synthetic question',
+    });
+    expect(mocks.updateConversationTimestamp).not.toHaveBeenCalled();
+    expect(mocks.updateQueryLog).not.toHaveBeenCalled();
+    expect(mocks.LLMEvaluator).not.toHaveBeenCalled();
+  });
+
+  it('persists the displayed multiline, JSON, whitespace and Unicode answer at every byte split', async () => {
+    const expected = 'first\nsecond{"value":1}\n\n 🪁';
+    const body = 'data: first\nsecond\n\ndata: {"value":1}\n\ndata: \n\n \n\ndata: 🪁\n\ndata: [DONE]\n\ndata: {"_type":"citations","sources":[]}\n\n';
+    const bytes = new TextEncoder().encode(body);
+    for (let split = 1; split < bytes.length; split++) {
+      vi.clearAllMocks();
+      mocks.queryPipeline.mockResolvedValue({ ok: true, value: {
+        topChunks: [],
+        stream: new ReadableStream<Uint8Array>({ start(controller) {
+          controller.enqueue(bytes.slice(0, split));
+          controller.enqueue(bytes.slice(split));
+          controller.close();
+        } }),
+      } });
+      const response = await POST(request({ query: 'synthetic question' }));
+      const received = await response.text();
+      expect(received).toBe(body);
+      const frontend = new ChatStreamParser();
+      const displayed = frontend.feed(received, true)
+        .filter(event => event.type === 'text').map(event => event.text).join('');
+      expect(displayed).toBe(expected);
+      expect(mocks.createMessage).toHaveBeenCalledWith({
+        conversationId, role: 'assistant', content: expected,
+      });
+    }
   });
 
   it('converts unexpected startup failures into redacted actionable errors', async () => {
