@@ -1,8 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  experimental: {
-    serverComponentsExternalPackages: ['postgres', 'pdf-parse'],
-  },
+  serverExternalPackages: ['postgres', 'pdf-parse'],
 };
 
 export default nextConfig;

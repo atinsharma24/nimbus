@@ -2,10 +2,10 @@
   "name": "nimbus",
   "version": "0.0.1",
   "private": true,
-  "description": "RAG workspace — developer-facing knowledge tool powered by pgvector + Groq",
+  "description": "RAG workspace \u2014 developer-facing knowledge tool powered by pgvector + Groq",
   "packageManager": "pnpm@10.33.4",
   "engines": {
-    "node": ">=20.0.0",
+    "node": ">=26 <27",
     "pnpm": ">=9.0.0"
   },
   "scripts": {
@@ -14,8 +14,8 @@
     "typecheck": "pnpm -r exec tsc --noEmit",
     "test": "pnpm --filter @nimbus/rag-core test && pnpm --filter @nimbus/web test",
     "test:live": "pnpm --filter @nimbus/rag-core test:live",
-    "check": "pnpm typecheck && pnpm test && pnpm build",
-    "lint": "pnpm -r exec eslint .",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "lint": "pnpm --filter @nimbus/web lint",
     "db:push": "pnpm --filter @nimbus/db db:push",
     "db:generate": "pnpm --filter @nimbus/db db:generate",
     "db:studio": "pnpm --filter @nimbus/db db:studio"
@@ -24,6 +24,18 @@
     "typescript": "^5.4.5"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild", "unrs-resolver", "es5-ext"]
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "unrs-resolver",
+      "es5-ext"
+    ],
+    "overrides": {
+      "postcss": "^8.5.23",
+      "nanoid@3": "^3.3.18",
+      "form-data@4": "^4.0.6",
+      "source-map-js": "^1.2.2",
+      "postcss-selector-parser@6": "^6.1.6",
+      "semver@6": "^6.3.2"
+    }
   }
 }

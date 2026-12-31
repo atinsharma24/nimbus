@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authorizeDemo } from './lib/server/access';
 import { configurationIssues } from '../../packages/config/src/env';
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   if (request.nextUrl.pathname === '/api/health') return NextResponse.next();
   const denied = await authorizeDemo(request, process.env);
   if (denied) return NextResponse.json({

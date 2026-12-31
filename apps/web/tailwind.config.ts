@@ -1,3 +1,4 @@
+import animate from 'tailwindcss-animate';
 import type { Config } from "tailwindcss";
 
 const config: Config = {
@@ -24,6 +25,6 @@ const config: Config = {
       },
     },
   },
-  plugins: [require('tailwindcss-animate')],
+  plugins: [animate],
 };
 export default config;
