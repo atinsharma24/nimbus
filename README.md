@@ -77,12 +77,17 @@ sources. No HNSW/GIN performance claim follows from schema comments alone.
 ## Verification and walkthrough
 
 - [Quality gate and evidence](docs/offline-quality-gate.md)
+- [Gemini-first final verification record](docs/verification/2026-12-31-gemini-final-verification.md)
 - [Current setup](docs/nimbus-setup-guide.md)
 - [Deployment boundary](docs/deployment-guide.md)
 - [Interview guide source](docs/Nimbus_Interview_Guide.md)
 - [Interview PDF](output/pdf/Nimbus_Interview_Guide.pdf)
 
-The pre-Gemini candidate `d1c93c1` passed 219 backend and 12 frontend helper tests,
-typecheck, build and production HTTP boundary checks. Those are historical results,
-not a claim that the final integrated Gemini candidate has passed. Final results
-must be recorded in dated release evidence before publication.
+Candidate revision `5457065` passed `pnpm check` (ESLint, recursive typecheck,
+234 backend/RAG unit tests, 12 frontend helper tests, Next.js `16.5.3` build),
+`pnpm audit --prod` (0 advisories), 4 real disposable pgvector integration tests,
+production HTTP boundary checks, live Gemini API checks (SOP + PDF upload,
+grounding, abstention, reindex, deletion, 415/400 rejections), and desktop/mobile
+Playwright Chrome verification; see the [verification record](docs/verification/2026-12-31-gemini-final-verification.md).
+The earlier `d1c93c1` record (219 backend / 12 frontend tests) remains preserved
+as pre-Gemini historical context.

@@ -20,10 +20,14 @@ checks fail-closed access/redaction/origin behaviour, then shuts them down.
 ## Evidence requirements
 
 Record exact revision, Node/pnpm versions, commands, exit codes, test counts,
-remaining warnings and real-versus-mocked services. The pre-Gemini d1c93c1 candidate
-passed 219 backend tests, 12 frontend tests, typecheck, build and HTTP boundary
-checks on 2026-12-31. Final integrated Gemini results remain pending until a new
-record establishes them. Do not carry historical counts forward as new results.
+remaining warnings and real-versus-mocked services. The integrated Gemini
+candidate `5457065` passed `pnpm check` (ESLint, recursive `tsc --noEmit`, 234
+backend/RAG tests, 12 frontend helper tests, Next.js `16.5.3` build),
+`pnpm audit --prod` (0 advisories), 4 real disposable pgvector integration tests,
+production HTTP boundary checks, live Gemini API checks, and Playwright desktop
+and mobile browser checks on 2026-12-31; see
+[2026-12-31-gemini-final-verification.md](verification/2026-12-31-gemini-final-verification.md).
+Historical `d1c93c1` counts remain pre-Gemini context only.
 
 Real database checks must use an explicitly selected disposable pgvector target;
 verify actual SQL, collection scoping, atomic reindex rollback and concurrent

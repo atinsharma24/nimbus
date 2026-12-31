@@ -2,13 +2,13 @@
 
 Release review edition | 31 December 2026
 
-**Revision:** FINAL_REVISION_PENDING
+**Revision:** 5457065 (portfolio/nimbus-quality-pass-20261203, Node v26.13.0, Next.js 16.5.3, React 19.3.1; docs/PDF updated afterward)
 
-**Final verification:** FINAL_VERIFICATION_PENDING. This document describes the intended final contract; final integrated tests, provider calls and browser results must be recorded before release. No pending check is claimed as passed.
+**Final verification:** Verified on 31 December 2026 against 5457065 (docs/verification/2026-12-31-gemini-final-verification.md). Offline pnpm check (ESLint, recursive typecheck, 234 backend/RAG tests with mocked providers, 12 frontend helper tests, Next.js 16.5.3 production build) and pnpm audit --prod (0 advisories) passed. Four real disposable pgvector integration tests passed on 127.0.0.1:55439. Production HTTP boundary checks passed (127.0.0.1:3107-3108). Live Gemini API checks (gemini-embedding-001 1536d normalised + gemini-3.5-flash-lite on 127.0.0.1:3039 within US$5 cap: US$4.50 reserved) passed SOP and synthetic PDF upload (201/indexed), credit-hold grounding, GST abstention, SOP reindex (200/indexed), 415/400 rejections, deletion (204), and exact saved history match. Headless Chrome Playwright verification (desktop 1280x800 and mobile 390x844) passed capability-driven UI, invalid-file/PDF error handling, PDF upload, streaming with sources, conversation switching, full reload persistence, /api/analytics 200, and mobile drawer/overflow/touch-target checks.
 
 **Operating boundary:** Local/private portfolio demo. Shared demo credentials protect the workspace; credential holders share all data. No tenant isolation or public-production claim is made. Uploaded content is sent to Gemini. Use fictional fixtures only.
 
-**Current contract:** Node 26 LTS and supported Next.js 16 target; Gemini-first embeddings and generation; 4 MiB files; 8,192 extracted tokenizer tokens; request-bound 201/indexed uploads and 200/indexed reindex; atomic index replacement retains the previous index on failure; typed JSON SSE v1. Confirm version details in final release evidence.
+**Current contract:** Node 26 LTS (v26.13.0) and supported Next.js 16.5.3 / React 19.3.1; Gemini-first embeddings (gemini-embedding-001, 1536d normalised) and generation (gemini-3.5-flash-lite); 4 MiB files; 8,192 extracted tokenizer tokens; request-bound 201/indexed uploads and 200/indexed reindex; atomic index replacement retains the previous index on failure; typed JSON SSE v1.
 
 **Known limits:** No durable worker/restart recovery, OCR/page citations, semantic reranker, tenant isolation or persisted historical citation metadata. Exported sources are included only when actually available. Gemini HyDE, decomposition and automatic judge calls are unavailable.
 
@@ -30,7 +30,7 @@ Give a 30-second walkthrough. I upload a document, which is parsed, chunked and 
 
 ### What is verified for this demo?
 
-The original demo guide reported that the sample factory SOP indexed and that two API-level questions worked: the hold answer correctly identified invoices more than 30 days overdue or an exceeded credit limit; the GST question returned insufficient information. That historical report said both returned the SOP as a source; final candidate results must be recorded separately. Historical local type-checking and 106 offline tests were reported for the earlier demo. Final release evidence is recorded separately for the exact candidate revision. This does not prove correctness for every document, prompt, UI action, or production workload.
+On candidate revision 5457065 (31 December 2026), offline checks (pnpm check: ESLint, recursive typecheck, 234 backend/RAG tests, 12 frontend helper tests, Next.js 16.5.3 build) and pnpm audit --prod (0 advisories) passed. Four real disposable PostgreSQL/pgvector tests verified concurrent reindex claiming, atomic rollback preserving searchable old chunks on insert or status failure, and raw SQL date/index flags. Production HTTP boundary checks verified fail-closed 503/401/403 behavior. Live Gemini API and Playwright Chrome checks (desktop 1280x800 and mobile 390x844 on 127.0.0.1:3039 using synthetic fixtures) verified SOP and PDF 201/indexed uploads, SOP 200/indexed reindex, the credit-hold answer (both >30 days overdue and exceeded credit limit), the GST abstention ("I do not have enough information."), source chips, conversation switching, full reload history match, /api/analytics 200, and mobile drawer/touch targets. Earlier historical reports (106 tests, then 219 pre-Gemini tests) are superseded by this record. This does not prove correctness for every document, prompt, UI action, or production workload.
 
 ### What must I say honestly about the Gemini change?
 
@@ -206,7 +206,7 @@ No. The repository contains an 800 ms latency budget, but a target is not a meas
 
 ### What tests have you run?
 
-The earlier local demo reported type-checking and 106 offline tests. The tested pre-Gemini candidate later passed 219 backend and 12 frontend tests. These counts are historical and do not establish the final Gemini release result. The original guide reported two local API questions using Gemini. Re-run those questions on the final candidate and record the actual results before presenting them as current evidence. Offline tests may mock external providers and do not establish the correctness of every model response, UI interaction, quota condition, security feature or production workload.
+Revision 5457065 (31 December 2026) passed pnpm check (ESLint, recursive tsc --noEmit, 234 backend/RAG tests in 27 files, 12 frontend helper tests, Next.js 16.5.3 build), pnpm audit --prod (0 advisories), 4 real disposable pgvector integration tests on 127.0.0.1:55439, production HTTP boundary checks (127.0.0.1:3107-3108), live Gemini API checks on 127.0.0.1:3039 (SOP and synthetic PDF upload, hold/GST queries, reindex, 415/400 rejections, deletion), and Playwright Chrome verification across desktop (1280x800) and mobile (390x844). Earlier counts (106 tests, then 219 pre-Gemini tests) are historical context. Offline unit tests mock external providers and do not establish the correctness of every model response, UI interaction, quota condition, security feature or production workload.
 
 ### Does Nimbus use LangGraph or an autonomous agent?
 
@@ -252,9 +252,7 @@ Give a bounded task, review the diff, check how changes affect data and secrets,
 
 ### What would you ask the interviewer?
 
-What business problem would I own in the first month? Who is on the engineering team and who reviews my work? What does a typical client delivery look like? What are the working hours and compensation range? If
-
-### there is a paid test, what is its scope, duration and compensation?
+What business problem would I own in the first month? Who is on the engineering team and who reviews my work? What does a typical client delivery look like? What are the working hours and compensation range? If there is a paid test, what is its scope, duration and compensation?
 
 
 
