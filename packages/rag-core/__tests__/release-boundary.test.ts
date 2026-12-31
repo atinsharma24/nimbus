@@ -35,6 +35,8 @@ describe('private hosted demo boundary', () => {
     expect(await authorizeDemo(new Request('https://demo.test/api/documents', { headers: authorized }), configured)).toBeNull();
     expect(await authorizeDemo(new Request('https://demo.test/api/chat', { method: 'POST', headers: { ...authorized, Origin: 'https://attacker.test' } }), configured)).toBe(403);
     expect(await authorizeDemo(new Request('https://demo.test/api/chat', { method: 'POST', headers: { ...authorized, Origin: 'https://demo.test' } }), configured)).toBeNull();
+    expect(await authorizeDemo(new Request('http://localhost:3039/api/documents', { method: 'POST', headers: { ...authorized, Host: '127.0.0.1:3039', Origin: 'http://127.0.0.1:3039' } }), configured)).toBeNull();
+    expect(await authorizeDemo(new Request('http://localhost:3039/api/documents', { method: 'POST', headers: { ...authorized, Host: '127.0.0.1:3039', Origin: 'http://localhost:3039' } }), configured)).toBe(403);
   });
   it('preserves unconfigured local development', async () => {
     expect(await authorizeDemo(new Request('http://localhost/api/chat'), { NODE_ENV: 'development' })).toBeNull();

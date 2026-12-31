@@ -22,7 +22,11 @@ export async function authorizeDemo(request: Request, source: Record<string, str
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
     const origin = request.headers.get('origin');
     const site = request.headers.get('sec-fetch-site');
-    if ((origin && origin !== new URL(request.url).origin) || site === 'cross-site') return 403;
+    const requestUrl = new URL(request.url);
+    // Next.js proxy can construct request.url with localhost even when accessed via 127.0.0.1;
+    // prefer the HTTP Host header so same-origin browser writes on loopback succeed.
+    const expectedOrigin = `${requestUrl.protocol}//${request.headers.get('host') || requestUrl.host}`;
+    if ((origin && origin !== expectedOrigin) || site === 'cross-site') return 403;
   }
   return null;
 }

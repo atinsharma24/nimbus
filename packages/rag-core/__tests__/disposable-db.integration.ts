@@ -6,7 +6,7 @@ if (process.env['NIMBUS_TEST_PGVECTOR'] !== '1' || !target) throw new Error('Dis
 const url = new URL(target);
 if (url.hostname !== '127.0.0.1' || url.port !== '55439' || url.pathname !== '/nimbus_demo') throw new Error('Only the dedicated disposable DB target is permitted');
 process.env['DATABASE_URL'] = target;
-const { sql, db, createDocument, claimDocumentReindex, publishDocumentChunks, getDocumentWithChunkCount, getDocumentById, deleteDocument, findSimilarChunks, findChunksByFullText } = await import('@nimbus/db');
+const { sql, db, createDocument, claimDocumentReindex, publishDocumentChunks, getDocumentWithChunkCount, getDocumentById, deleteDocument, findSimilarChunks, findChunksByFullText, documentsWithIndexedContent, getQueryStats, createCollection, addDocumentToCollection, getCollectionDocuments, deleteCollection, createQueryLog } = await import('@nimbus/db');
 const ids: string[] = [];
 const embedding = [1, ...Array(1535).fill(0)];
 async function document() {
@@ -54,6 +54,41 @@ describe('real disposable pgvector atomic publication',()=>{
     } finally {
       await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${name} ON documents`));
       await db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${name}()`));
+    }
+  });
+  it('returns real Dates and accurate hasIndexedContent across raw SQL repository queries',async()=>{
+    const indexedId=await document(), emptyId=await document();
+    await claimDocumentReindex(indexedId); expect((await publishDocumentChunks(indexedId,[row(indexedId)])).ok).toBe(true);
+    const listed=await documentsWithIndexedContent();
+    expect(listed.ok).toBe(true);
+    if(listed.ok){
+      expect(listed.value.find(d=>d.id===indexedId)?.hasIndexedContent).toBe(true);
+      expect(listed.value.find(d=>d.id===emptyId)?.hasIndexedContent).toBe(false);
+    }
+    const col=await createCollection({ name:'Integration test collection' });
+    expect(col.ok).toBe(true);
+    if(col.ok){
+      try {
+        await addDocumentToCollection(col.value.id, indexedId);
+        const colDocs=await getCollectionDocuments(col.value.id);
+        expect(colDocs.ok).toBe(true);
+        if(colDocs.ok){
+          expect(colDocs.value[0]?.createdAt).toBeInstanceOf(Date);
+          expect(Number.isNaN(colDocs.value[0]?.createdAt.getTime())).toBe(false);
+        }
+      } finally { await deleteCollection(col.value.id); }
+    }
+    const log=await createQueryLog({ query:'integration date test', latencyMs:42, citationCount:1 });
+    expect(log.ok).toBe(true);
+    try {
+      const stats=await getQueryStats();
+      expect(stats.ok).toBe(true);
+      if(stats.ok){
+        expect(stats.value.recentQueries[0]?.createdAt).toBeInstanceOf(Date);
+        expect(Number.isNaN(stats.value.recentQueries[0]?.createdAt.getTime())).toBe(false);
+      }
+    } finally {
+      if(log.ok) await db.execute(sql.raw(`DELETE FROM query_logs WHERE id = '${log.value.id}'::uuid`));
     }
   });
 

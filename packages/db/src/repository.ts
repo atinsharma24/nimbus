@@ -43,6 +43,14 @@ import type {
 } from './schema';
 import type { Result } from '@nimbus/config';
 
+/** Raw `db.execute` queries return Postgres timestamp columns as strings. */
+function coerceUtcDate(value: Date | string): Date {
+  if (value instanceof Date) return value;
+  const isoLike = value.includes('T') ? value : value.replace(' ', 'T');
+  const withZone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(isoLike) ? isoLike : `${isoLike}Z`;
+  return new Date(withZone);
+}
+
 // =====================================================================
 // Document operations
 // =====================================================================
@@ -209,7 +217,7 @@ export async function findSimilarChunks(
 
     type RawRow = {
       id: string; document_id: string; content: string;
-      chunk_index: number; parent_chunk_id: string | null; created_at: Date; score: number;
+      chunk_index: number; parent_chunk_id: string | null; created_at: Date | string; score: number;
     };
 
     // Two query variants: scoped to collection, or global
@@ -235,7 +243,7 @@ export async function findSimilarChunks(
       id: r.id, documentId: r.document_id, content: r.content,
       chunkIndex: r.chunk_index, parentChunkId: r.parent_chunk_id ?? null,
       embedding: null as number[] | null,
-      createdAt: r.created_at, score: Number(r.score),
+      createdAt: coerceUtcDate(r.created_at), score: Number(r.score),
     }));
 
     if (minScore !== undefined) results = results.filter((r) => r.score >= minScore);
@@ -271,7 +279,7 @@ export async function findChunksByFullText(
   try {
     type RawRow = {
       id: string; document_id: string; content: string;
-      chunk_index: number; parent_chunk_id: string | null; created_at: Date; score: number;
+      chunk_index: number; parent_chunk_id: string | null; created_at: Date | string; score: number;
     };
 
     const rawRows = collectionId
@@ -298,7 +306,7 @@ export async function findChunksByFullText(
       id: r.id, documentId: r.document_id, content: r.content,
       chunkIndex: r.chunk_index, parentChunkId: r.parent_chunk_id ?? null,
       embedding: null as number[] | null,
-      createdAt: r.created_at, score: Number(r.score),
+      createdAt: coerceUtcDate(r.created_at), score: Number(r.score),
     }));
 
     return { ok: true, value: results };
@@ -545,7 +553,7 @@ export async function getCollectionDocuments(
 ): Promise<Result<DocumentRow[]>> {
   if (process.env['NODE_ENV'] === 'development') console.time('[repo] getCollectionDocuments');
   try {
-    type RawDoc = { id: string; filename: string; mime_type: string; status: DocumentRow['status']; error_message: string | null; created_at: Date; updated_at: Date };
+    type RawDoc = { id: string; filename: string; mime_type: string; status: DocumentRow['status']; error_message: string | null; created_at: Date | string; updated_at: Date | string };
     const rows = (await db.execute(sql`
       SELECT d.id, d.filename, d.mime_type, d.status, d.error_message, d.created_at, d.updated_at
       FROM documents d
@@ -559,7 +567,7 @@ export async function getCollectionDocuments(
       value: rows.map((r) => ({
         id: r.id, filename: r.filename, mimeType: r.mime_type,
         status: r.status, errorMessage: r.error_message,
-        rawContent: null, createdAt: r.created_at, updatedAt: r.updated_at,
+        rawContent: null, createdAt: coerceUtcDate(r.created_at), updatedAt: coerceUtcDate(r.updated_at),
       })),
     };
   } catch (cause) {
@@ -633,7 +641,7 @@ export async function getQueryStats(): Promise<
     type AggRow = { total: number; p50: number | null; p95: number | null; avg_faith: number | null; avg_rel: number | null };
     type DayRow = { day: string; cnt: number };
     type TopDocRow = { document_id: string; filename: string; cnt: number };
-    type RecentRow = { id: string; query: string; latency_ms: number | null; faithfulness: number | null; relevance: number | null; created_at: Date };
+    type RecentRow = { id: string; query: string; latency_ms: number | null; faithfulness: number | null; relevance: number | null; created_at: Date | string };
 
     const [aggResult, dailyResult, recentResult] = await Promise.all([
       db.execute(sql`
@@ -699,7 +707,7 @@ export async function getQueryStats(): Promise<
           latencyMs: r.latency_ms,
           faithfulness: r.faithfulness,
           relevance: r.relevance,
-          createdAt: r.created_at,
+          createdAt: coerceUtcDate(r.created_at),
         })),
       },
     };
@@ -789,7 +797,8 @@ export async function publishDocumentChunks(id: string, rows: NewChunkRow[]): Pr
 }
 export async function documentsWithIndexedContent(): Promise<Result<Array<DocumentRow & { hasIndexedContent: boolean }>>> {
   try {
-    const rows = await db.select({ document: documents, hasIndexedContent: sql<boolean>`exists(select 1 from chunks where chunks.document_id = ${documents.id})` }).from(documents);
-    return { ok: true, value: rows.map(r => ({ ...r.document, hasIndexedContent: r.hasIndexedContent })) };
+    // Qualify documents.id so EXISTS does not resolve "id" against chunks.id.
+    const rows = await db.select({ document: documents, hasIndexedContent: sql<boolean>`exists(select 1 from chunks where chunks.document_id = documents.id)` }).from(documents);
+    return { ok: true, value: rows.map(r => ({ ...r.document, hasIndexedContent: Boolean(r.hasIndexedContent) })) };
   } catch (cause) { return { ok: false, error: { code: 'DB_ERROR', message: 'Document listing failed', cause } }; }
 }

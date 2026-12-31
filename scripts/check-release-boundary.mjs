@@ -54,6 +54,10 @@ try {
     method: 'POST', headers: { authorization, origin: 'https://invented-cross-origin.test' }, body: '{}',
   });
   assert.equal(blocked.status, 403);
+  const sameOrigin = await fetch(`${configured}/api/chat`, {
+    method: 'POST', headers: { authorization, origin: configured }, body: '{}',
+  });
+  assert.notEqual(sameOrigin.status, 403);
   const api = await fetch(`${configured}/api/documents`, { headers: { authorization } });
   assert.equal(api.status, 503);
   assert.equal((await api.json()).code, 'CONFIGURATION_REQUIRED');
