@@ -38,7 +38,7 @@ export class LLMEvaluator {
   private readonly client: Groq;
 
   constructor() {
-    this.client = new Groq();
+    this.client = new Groq({ timeout: 20000, maxRetries: 0 });
   }
 
   /**

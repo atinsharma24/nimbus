@@ -109,7 +109,7 @@ export interface Retriever {
    * Retrieve the top-k most semantically similar chunks for a given query embedding.
    * @param queryEmbedding - The embedded query vector
    * @param options - topK count and optional minimum score filter
-   * @returns Result<RetrievedChunk[]> — ranked by similarity, descending
+   * @returns Result<RetrievedChunk[]> — ranked by the producer's score, descending
    */
   retrieve(
     queryEmbedding: number[],
@@ -119,23 +119,23 @@ export interface Retriever {
 
 // =============================================================
 // Stage 4: Reranker
-// Responsibility: Re-score retrieved chunks for precision before LLM context
+// Responsibility: Select the scoring/order policy before LLM context
 // =============================================================
 
 /**
  * PATTERN: Strategy — Reranker interface.
- * Implementations: HeuristicReranker (position + score), CrossEncoderReranker
+ * Implementations: RetrievalOrderReranker (preserves retrieval order and scores),
+ * HeuristicReranker (optional position prior for compatible cosine-score callers).
  *
- * [INTERVIEW ANCHOR] Two-stage retrieval (ANN + rerank) is standard in production RAG.
- * ANN retrieves fast but approximate; the reranker applies a slower, more precise model
- * to the top-k candidates. This is identical to how search engines work (BM25 → Learning-to-Rank).
+ * A model-based second pass can be introduced behind this interface. The current
+ * default only preserves retrieval order; it does not run a semantic reranking model.
  */
 export interface Reranker {
   /**
-   * Re-score and reorder a set of retrieved chunks against the original query.
+   * Apply the chosen ranking policy, which may preserve retrieval order and scores.
    * @param query - The original query text
    * @param chunks - Chunks from the retrieval stage
-   * @returns Result<RetrievedChunk[]> — reordered by reranker score
+   * @returns Result<RetrievedChunk[]> — context candidates under the chosen policy
    */
   rerank(
     query: string,

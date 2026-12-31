@@ -90,11 +90,13 @@ export interface Query {
   embedding?: number[];
 }
 
-/** A chunk returned from a retrieval operation, with its similarity score */
+/** A chunk returned from retrieval, with a producer-specific ranking score. */
 export interface RetrievedChunk extends Chunk {
   /**
-   * Cosine similarity score [0, 1] — higher = more semantically similar.
-   * [INTERVIEW ANCHOR] Cosine similarity = dot product of unit vectors.
+   * Higher ranks first within the producing retrieval/scoring strategy.
+   * HybridRetriever supplies raw RRF (a relative rank signal); PgVectorRetriever
+   * supplies cosine similarity. Neither is a calibrated relevance probability.
+   * Consumers must not assume these scales are interchangeable.
    */
   score: number;
 }
@@ -118,7 +120,7 @@ export interface CitationSource {
   filename: string;
   /** 0-based chunk position within the document — used for deep-link rendering */
   chunkIndex: number;
-  /** Reranked similarity score — higher = more relevant */
+  /** Context chunk's ranking score, not a calibrated relevance probability. */
   score: number;
 }
 
@@ -139,4 +141,14 @@ export interface CitationSource {
 export interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
+}
+
+/** Version 1 SSE payloads. Each data field is one JSON object. */
+export type StreamEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'citations'; sources: CitationSource[] }
+  | { type: 'done' }
+  | { type: 'error'; code: string; message: string };
+export function encodeStreamEvent(event: StreamEvent): Uint8Array {
+  return new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n');
 }

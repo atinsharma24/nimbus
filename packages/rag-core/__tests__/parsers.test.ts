@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { parseDocument } from '../src/parsers';
 
@@ -45,6 +46,24 @@ describe('parseDocument', () => {
       if (result.ok) return;
       expect(result.error.code).toBe('PARSER_PDF_ERROR');
     });
+  });
+
+  it('extracts a valid synthetic PDF after an invalid upload and on repeated parses', async () => {
+    await parseDocument(Buffer.from('invalid synthetic PDF'), 'application/pdf');
+    const bytes = readFileSync(new URL('./fixtures/invented-nimbus.pdf', import.meta.url));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = await parseDocument(bytes, 'application/pdf');
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.error.message);
+      expect(result.value).toContain('Invented Nimbus Test Document');
+      expect(result.value).toContain('The invented Nimbus mascot is a blue kite.');
+    }
+
+    const offsetBuffer = Buffer.concat([Buffer.from('prefix-noise'), bytes]).subarray(12);
+    const offsetResult = await parseDocument(offsetBuffer, 'application/pdf');
+    expect(offsetResult.ok).toBe(true);
+    if (!offsetResult.ok) throw new Error(offsetResult.error.message);
+    expect(offsetResult.value).toContain('Invented Nimbus Test Document');
   });
 
   describe('unknown MIME type', () => {

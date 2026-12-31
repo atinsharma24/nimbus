@@ -19,8 +19,12 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 
 import { z } from 'zod';
+import { runtimeError } from '../../../lib/server/runtime-error';
+import { ChatStreamParser } from '../../components/chat-stream';
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 import { queryPipeline, decomposedQueryPipeline, LLMEvaluator } from '@nimbus/rag-core';
-import { GROQ_CHAT_MODEL } from '@nimbus/config';
+import { GROQ_CHAT_MODEL, encodeStreamEvent } from '@nimbus/config';
 import {
   createConversation,
   getConversationById,
@@ -40,9 +44,16 @@ const chatRequestSchema = z.object({
   useHyde: z.boolean().optional(),
   /** Enable query decomposition — break complex queries into sub-queries */
   useDecomposition: z.boolean().optional(),
+  /** Expand retrieved child chunks to their parent chunks (non-decomposed path only) */
+  useParentChild: z.boolean().optional(),
 });
 
 export async function POST(request: NextRequest): Promise<Response> {
+  try { return await handleChat(request); }
+  catch { return runtimeError('CHAT_RUNTIME_FAILED'); }
+}
+
+async function handleChat(request: NextRequest): Promise<Response> {
   // 1. Parse and validate
   let body: unknown;
   try { body = await request.json(); } catch {
@@ -54,7 +65,9 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.json({ error: validation.error.flatten().fieldErrors }, { status: 400 });
   }
 
-  const { query, conversationId: incomingConvId, collectionId, useHyde, useDecomposition } = validation.data;
+  const { query, conversationId: incomingConvId, collectionId, useHyde, useDecomposition, useParentChild } = validation.data;
+
+  if ((process.env['AI_PROVIDER'] ?? 'gemini') === 'gemini' && (useHyde || useDecomposition)) return NextResponse.json({ error: 'HyDE and decomposition are unavailable in Gemini mode.' }, { status: 400 });
 
   // 2. Load or create conversation + build history
   let conversationId: string;
@@ -66,7 +79,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (!convResult.value) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
     conversationId = incomingConvId;
     const msgsResult = await getMessagesByConversationId(conversationId);
-    if (msgsResult.ok) history = msgsResult.value.map((m) => ({ role: m.role, content: m.content }));
+    if (!msgsResult.ok) return runtimeError('DB_HISTORY_FAILED');
+    history = msgsResult.value.map((m) => ({ role: m.role, content: m.content }));
   } else {
     const title = query.slice(0, 60) + (query.length > 60 ? '…' : '');
     const newConvResult = await createConversation({ title });
@@ -75,7 +89,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 
   // 3. Persist user message immediately
-  await createMessage({ conversationId, role: 'user', content: query });
+  const savedUser = await createMessage({ conversationId, role: 'user', content: query });
+  if (!savedUser.ok) return runtimeError('DB_MESSAGE_FAILED');
 
   // 4. Run the hybrid RAG query pipeline
   const start = Date.now();
@@ -84,12 +99,22 @@ export async function POST(request: NextRequest): Promise<Response> {
   // separately after log creation. This avoids a chicken-and-egg dependency.
   const result = useDecomposition
     ? await decomposedQueryPipeline(query, { history, collectionId, useHyde: useHyde ?? false })
-    : await queryPipeline(query, { history, collectionId, useHyde: useHyde ?? false });
+    : await queryPipeline(query, {
+        history,
+        collectionId,
+        useHyde: useHyde ?? false,
+        useParentChild: useParentChild ?? false,
+      });
   const latencyMs = Date.now() - start;
 
   if (!result.ok) {
-    console.error('[api/chat] queryPipeline failed:', result.error);
-    return NextResponse.json({ error: 'Failed to process query' }, { status: 500 });
+    if (result.error.code === 'PIPELINE_NO_CHUNKS') {
+      return NextResponse.json({
+        error: 'No matching document content was found. Upload or select a processed document and try again.',
+      }, { status: 422 });
+    }
+    console.error('[api/chat] queryPipeline failed:');
+    return NextResponse.json({ error: 'Failed to process query' }, { status: 500, headers: { 'X-Nimbus-Action': 'Check /api/health/readiness, provider model access and quota before retrying.' } });
   }
 
   const { stream, topChunks } = result.value;
@@ -102,62 +127,72 @@ export async function POST(request: NextRequest): Promise<Response> {
     latencyMs,
     chunkCount: topChunks.length,
     citationCount: Array.from(new Set(topChunks.map((c) => c.documentId))).length,
-    model: GROQ_CHAT_MODEL,
+    model: (process.env['AI_PROVIDER'] ?? 'gemini') === 'gemini' ? (process.env['GEMINI_MODEL'] ?? 'gemini-3.5-flash-lite') : process.env['AI_PROVIDER'] === 'anthropic' ? (process.env['ANTHROPIC_MODEL'] ?? 'claude-sonnet-4-6') : GROQ_CHAT_MODEL,
   });
   const logId = logResult.ok ? logResult.value.id : null;
 
   // 6. TransformStream: pass bytes through to client, accumulate for DB persistence
-  let accumulated = '';
+  let assistantContent = '';
+  let streamFailed = false;
   const decoder = new TextDecoder();
+  const parser = new ChatStreamParser();
+  const collectText = (text: string, controller: TransformStreamDefaultController<Uint8Array>, end = false) => {
+    for (const event of parser.feed(text, end)) {
+      if (event.type === 'text') { assistantContent += event.text; controller.enqueue(encodeStreamEvent({ type: 'delta', text: event.text })); }
+      if (event.type === 'citations') controller.enqueue(encodeStreamEvent({ type: 'citations', sources: event.sources }));
+      if (event.type === 'error') streamFailed = true;
+    }
+  };
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      accumulated += decoder.decode(chunk, { stream: true });
-      controller.enqueue(chunk);
+      collectText(decoder.decode(chunk, { stream: true }), controller);
     },
-    async flush() {
-      // Extract plain text from SSE lines (skip [DONE] and citations JSON)
-      const assistantContent = accumulated
-        .split('\n')
-        .filter((l) => l.startsWith('data: '))
-        .map((l) => l.slice(6))
-        .filter((d) => d !== '[DONE]' && !d.startsWith('{'))
-        .join('');
+    async flush(controller) {
+      collectText(decoder.decode(), controller, true);
+      if (streamFailed || !parser.done) { controller.enqueue(encodeStreamEvent({ type: 'error', code: 'STREAM_INTERRUPTED', message: 'Answer interrupted. Retry the question.' })); return; }
 
       // Persist assistant message
       if (assistantContent) {
-        await createMessage({ conversationId, role: 'assistant', content: assistantContent });
+        const saved = await createMessage({ conversationId, role: 'assistant', content: assistantContent });
+        if (!saved.ok) { controller.enqueue(encodeStreamEvent({ type: 'error', code: 'DB_MESSAGE_FAILED', message: 'Answer could not be saved. Retry the question.' })); return; }
       }
       await updateConversationTimestamp(conversationId);
+      controller.enqueue(encodeStreamEvent({ type: 'done' }));
 
-      // Fire-and-forget: LLM-as-judge evaluation
-      // [INTERVIEW ANCHOR] Evaluation runs AFTER the stream closes so it never adds
-      // latency to the user's streaming experience. The scores are written to query_logs
-      // and appear in the analytics dashboard on the next page load.
+      // Keep persistence and optional evaluation within the response stream lifetime.
       if (logId && assistantContent) {
-        void (async () => {
+        await updateQueryLog(logId, { answer: assistantContent });
+        if ((process.env['AI_PROVIDER'] ?? 'gemini') !== 'gemini' && process.env['GROQ_API_KEY']) {
           try {
-            const evaluator = new LLMEvaluator();
-            const scores = await evaluator.evaluate(query, assistantContent, topChunks);
+            const scores = await new LLMEvaluator().evaluate(query, assistantContent, topChunks);
             await updateQueryLog(logId, {
-              answer: assistantContent,
               faithfulness: scores.faithfulness >= 0 ? scores.faithfulness : undefined,
               relevance: scores.relevance >= 0 ? scores.relevance : undefined,
             });
-          } catch (err) {
-            console.error('[api/chat] evaluation side-effect failed (non-fatal):', err);
+          } catch {
+            console.error('[api/chat] evaluation side-effect failed (non-fatal)');
           }
-        })();
+        }
       }
     },
   });
 
-  void stream.pipeTo(writable);
+  void stream.pipeTo(writable, { preventAbort: true }).catch(async () => {
+    // HTTP status is already sent. Send a redacted terminal SSE error, not a false [DONE].
+    streamFailed = true;
+    const writer = writable.getWriter();
+    try {
+      await writer.write(encodeStreamEvent({ type: 'error', code: 'STREAM_INTERRUPTED', message: 'Answer interrupted. Check provider access and retry.' }));
+      await writer.close();
+    } finally { writer.releaseLock(); }
+  }).catch(() => { /* Client disconnected; no raw provider error is logged. */ });
 
   return new Response(readable, {
     headers: {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'X-Nimbus-Stream-Version': '1',
+      'Cache-Control': 'no-store',
       Connection: 'keep-alive',
       'X-Pipeline-Latency-Ms': String(latencyMs),
       'X-Conversation-Id': conversationId,

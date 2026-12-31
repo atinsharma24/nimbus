@@ -25,7 +25,7 @@
 
 import Groq from 'groq-sdk';
 import Anthropic from '@anthropic-ai/sdk';
-import { GROQ_CHAT_MODEL, ANTHROPIC_CHAT_MODEL, LATENCY_BUDGET } from '@nimbus/config';
+import { GROQ_CHAT_MODEL, ANTHROPIC_CHAT_MODEL, LATENCY_BUDGET, encodeStreamEvent } from '@nimbus/config';
 import type { Result, RetrievedChunk, ConversationMessage } from '@nimbus/config';
 import type { Generator, GeneratorOptions } from './interfaces';
 
@@ -73,7 +73,7 @@ export class GroqGenerator implements Generator {
 
   constructor() {
     // API key is read from process.env.GROQ_API_KEY automatically by the SDK
-    this.client = new Groq();
+    this.client = new Groq({ timeout: 20000, maxRetries: 0 });
   }
 
   /**
@@ -108,7 +108,6 @@ export class GroqGenerator implements Generator {
         temperature: options?.temperature ?? 0.1,
       });
 
-      const encoder = new TextEncoder();
       let firstTokenLogged = false;
 
       const readableStream = new ReadableStream({
@@ -125,15 +124,16 @@ export class GroqGenerator implements Generator {
                   }
                   firstTokenLogged = true;
                 }
-                controller.enqueue(encoder.encode(`data: ${text}\n\n`));
+                controller.enqueue(encodeStreamEvent({ type: 'delta', text }));
               }
             }
-            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+
             controller.close();
           } catch (err) {
             controller.error(err);
           }
         },
+        cancel() { stream.controller.abort(); },
       });
 
       return { ok: true, value: readableStream };
@@ -205,7 +205,7 @@ export class AnthropicGenerator implements Generator {
   private readonly model: string;
 
   constructor(model?: string) {
-    this.client = new Anthropic();
+    this.client = new Anthropic({ timeout: 20000, maxRetries: 0 });
     this.model = model ?? process.env['ANTHROPIC_MODEL'] ?? ANTHROPIC_CHAT_MODEL;
     console.info(`[AnthropicGenerator] Active model: ${this.model}`);
   }
@@ -238,11 +238,9 @@ export class AnthropicGenerator implements Generator {
         system,
         messages,
         max_tokens: options?.maxTokens ?? 1024,
-        temperature: options?.temperature ?? 0.1,
         stream: true,
       });
 
-      const encoder = new TextEncoder();
       let firstTokenLogged = false;
 
       const readableStream = new ReadableStream({
@@ -263,16 +261,17 @@ export class AnthropicGenerator implements Generator {
                     }
                     firstTokenLogged = true;
                   }
-                  controller.enqueue(encoder.encode(`data: ${text}\n\n`));
+                  controller.enqueue(encodeStreamEvent({ type: 'delta', text }));
                 }
               }
             }
-            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+
             controller.close();
           } catch (err) {
             controller.error(err);
           }
         },
+        cancel() { stream.controller.abort(); },
       });
 
       return { ok: true, value: readableStream };

@@ -12,23 +12,7 @@ Let's trace what happens when a user drops a PDF onto the upload zone and clicks
 
 **File:** [`apps/web/app/components/upload-zone.tsx`](../apps/web/app/components/upload-zone.tsx)
 
-Before sending anything to the server, the `UploadZone` component does two client-side checks:
-
-```typescript
-// Check MIME type is in the allowlist
-if (!SUPPORTED_TYPES.includes(file.type)) {
-  setState('error');
-  return;
-}
-
-// Check file is under 10MB
-if (file.size > 10 * 1024 * 1024) {
-  setState('error');
-  return;
-}
-```
-
-These are UX guards only — they give instant feedback without a network round trip. The server will validate again independently.
+Before sending anything, `UploadZone` calls `uploadMime(file)`: it rejects empty files and files larger than 4 MiB, and maps PDF, Markdown and TXT extensions to MIME types. These are UX guards; the server validates independently. Sources: [`upload-zone:28–38`](../apps/web/app/components/upload-zone.tsx#L28-L38), [`chat-stream:72–78`](../apps/web/app/components/chat-stream.ts#L72-L78).
 
 Then it sends a `multipart/form-data` POST:
 
@@ -42,7 +26,7 @@ The browser state machine transitions: `idle → uploading → success/error`.
 
 ---
 
-### Step 1.2 — The API route: validate, create, fire-and-forget
+### Step 1.2 — The API route: validate, create, await ingestion
 
 **File:** [`apps/web/app/api/documents/route.ts`](../apps/web/app/api/documents/route.ts)
 
@@ -66,18 +50,19 @@ const docResult = await createDocument({ filename, mimeType, status: 'pending' }
 
 This writes one row to the `documents` table with `status = 'pending'`. Raw bytes are stored in the `raw_content` (BYTEA) column for later re-indexing without re-upload.
 
-**3. Fire-and-forget the ingestion pipeline:**
+**3. Await ingestion before responding:**
 
 ```typescript
-void (async () => {
-  await ingestDocument(document.id, buffer, mimeType);
-})();
-
-// Return 202 Accepted IMMEDIATELY — don't wait for ingestion to finish
-return NextResponse.json({ documentId: document.id, status: 'pending' }, { status: 202 });
+// Condensed from documents/route.ts:114–122; failure paths omitted here.
+const result = await ingestDocument(document.id, buffer, mimeType);
+if (!result.ok) return runtimeError(result.error.code);
+return NextResponse.json(
+  { documentId: document.id, filename: document.filename, status: 'indexed' },
+  { status: 201 },
+);
 ```
 
-The `void` keyword tells ESLint "I know this promise is not awaited, this is intentional." The browser receives the 202 response in milliseconds, while ingestion might take 5-30 seconds.
+Upload success means indexing finished; reindex likewise returns 200 indexed after completion. Both routes declare `maxDuration = 60`; an abrupt termination can leave `processing`, which reindex refuses with 409. Sources: [`upload:23,114–122`](../apps/web/app/api/documents/route.ts#L23), [`reindex:33,57–62,90–97`](../apps/web/app/api/documents/[id]/reindex/route.ts#L33).
 
 ---
 
@@ -378,7 +363,7 @@ for (const list of [denseChunks, sparseChunks]) {
 // A chunk appearing in both lists gets additive score — "double confirmed"
 ```
 
-**Output:** Up to `topK × 3` chunks sorted by RRF score — semantic matches + keyword matches combined.
+**Output:** Up to `topK` chunks sorted by RRF score — semantic matches + keyword matches combined.
 
 ---
 
@@ -386,25 +371,13 @@ for (const list of [denseChunks, sparseChunks]) {
 
 **File:** [`packages/rag-core/src/reranker.ts`](../packages/rag-core/src/reranker.ts)
 
-`HeuristicReranker.rerank(query, chunks)` applies a position-aware re-score:
+`RetrievalOrderReranker.rerank(query, chunks)` preserves the retriever's order and scores. The pipeline then selects the first `RERANKED_TOP_K` chunks (default 5). No model or position bonus is applied at this stage.
 
-```typescript
-const reranked = chunks.map((chunk) => {
-  const positionBonus = 1 / (chunk.chunkIndex + 1);
-  const finalScore = 0.7 * chunk.score + 0.3 * positionBonus;
-  return { ...chunk, score: finalScore };
-}).sort((a, b) => b.score - a.score);
+Raw RRF scores are relative ranking signals, not cosine similarities or probabilities. For example, a chunk ranked first in both retrieval lists has score `2/61`, while a chunk ranked first in only one list has score `1/61`. Their position inside the source document does not change that ordering.
 
-return ok(reranked.slice(0, RERANKED_TOP_K));  // default 5
-```
+The older `HeuristicReranker` remains available through explicit injection for compatible cosine-score experiments. Its `0.7 × score + 0.3 × positionBonus` formula must not be applied to raw RRF values: the position bonus can evict stronger retrieval matches. The default preserves the existing retrieval signal instead of inventing a calibration or claiming a measured quality gain.
 
-| Chunk | RRF Score | chunkIndex | Position Bonus | Final Score |
-|---|---|---|---|---|
-| Chunk at page 3 | 0.91 | 12 | 0.077 | 0.660 |
-| Intro chunk | 0.87 | 0 | 1.000 | 0.909 |
-| Chunk at page 5 | 0.85 | 22 | 0.043 | 0.608 |
-
-The introduction chunk jumps to first — position 0 gets a full `1.0` bonus.
+If retrieval or reranking leaves no chunks, the ordinary pipeline returns `PIPELINE_NO_CHUNKS` without document-name lookup or answer generation. Decomposition also rejects successful-empty final context; if no context survives and any sub-query stage failed, that error propagates instead. The HTTP route returns 422 with upload/selection guidance for successful-empty processing and keeps unrelated failures at 500. Upstream embedding, HyDE or decomposition calls may already have occurred.
 
 ---
 
@@ -597,9 +570,13 @@ Citation chips render below each completed assistant message, deduplicated by `d
 
 ---
 
-### Step 2.11 — Post-stream: persist + evaluate (fire-and-forget)
+A failed stream can instead terminate with `event: error` and `code: "STREAM_INTERRUPTED"`, without `[DONE]`; the client preserves partial text and shows retry guidance. Sources: [`chat:175–183`](../apps/web/app/api/chat/route.ts#L175-L183), [`client:379–410`](../apps/web/app/components/chat-window.tsx#L379-L410).
 
-After the stream ends, the `TransformStream.flush()` callback fires two background tasks — these run entirely after the response is delivered and add **zero latency** to the user's experience:
+### Step 2.11 — Stream completion: persist + evaluate
+
+After upstream tokens finish, `TransformStream.flush()` awaits persistence and optional evaluation before the response stream closes. Tokens already forwarded remain available, but completion can wait for these side effects. Evaluation requires a query-log ID, answer text and Groq key. Source: [`chat:141–171`](../apps/web/app/api/chat/route.ts#L141-L171).
+
+The following snippets illustrate the side effects; the route uses the guards and score filtering shown in the source link above.
 
 **1. Persist assistant message:**
 ```typescript
@@ -731,7 +708,7 @@ Browser                    Next.js Server               External APIs
   │                              │──PostgreSQL BM25──────────┤ Postgres
   │                              │◀──dense + sparse chunks───┘
   │                              │  RRF fusion (in-process)
-  │                              │  HeuristicReranker (in-process)
+  │                              │  RetrievalOrderReranker (preserves RRF order)
   │                              │  [expand parents if P-C]
   │                              │                           │
   │                              │──Groq streaming──────────▶│ Groq
@@ -741,8 +718,8 @@ Browser                    Next.js Server               External APIs
   │◀──{"_type":"citations"...}───│◀──(stream close)──────────│
   │◀──[DONE]─────────────────────│                           │
   │                              │                           │
-  │  [stream delivered]          │──persist message──────────┐
-  │                              │──LLM-as-judge evaluate───▶│ Groq (fire-and-forget)
+  │  [tokens delivered]          │──persist message──────────┐
+  │                              │──LLM-as-judge evaluate───▶│ Groq (awaited in flush)
   │                              │◀──{faithfulness,relevance}│
   │                              │──update query_logs────────┘ Postgres
 

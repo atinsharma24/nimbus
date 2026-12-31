@@ -5,9 +5,9 @@
  * PATTERN: Strategy — each parser is a function, composed via a MIME-type router.
  * Adding a new format (e.g. DOCX) means adding a case to the router, nothing else.
  *
- * [INTERVIEW ANCHOR] We route on MIME type, not file extension, because extensions
- * can be spoofed (rename malware.exe → report.pdf). MIME type is set at upload time
- * from the actual file bytes and is harder to fake at the network boundary.
+ * [INTERVIEW ANCHOR] We route on the upload's client-supplied MIME type rather than
+ * file extension. Note that MIME type comes from the upload request and is not
+ * verified from file bytes here; the PDF parser still rejects non-PDF payloads.
  *
  * Supported types:
  *   text/plain       → PlainTextParser (identity transform)
@@ -67,7 +67,10 @@ function parseMarkdown(content: Buffer | string): Result<string> {
 async function parsePDF(content: Buffer | string): Promise<Result<string>> {
   try {
     const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content);
-    const result = await pdfParse(buffer);
+    // Copy into a standalone Uint8Array so pdf-parse/pdf.js does not read
+    // pooled Node Buffer backing ArrayBuffers across byteOffset boundaries.
+    const parseBytes = pdfParse as (data: Uint8Array) => ReturnType<typeof pdfParse>;
+    const result = await parseBytes(new Uint8Array(buffer));
     return { ok: true, value: result.text };
   } catch (cause) {
     return {

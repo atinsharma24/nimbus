@@ -17,12 +17,14 @@ const EMBEDDING = Array.from({ length: 1536 }, () => 0.01);
 function makeChunk(id: string, score = 0.8): ScoredChunk {
   return {
     id, documentId: 'doc-1', content: `Content of ${id}`,
-    chunkIndex: 0, embedding: null, createdAt: new Date(), score,
+    chunkIndex: 0, embedding: null, parentChunkId: null, createdAt: new Date(), score,
   };
 }
 
 describe('HybridRetriever', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
+  // resetAllMocks (not clearAllMocks) also drains unconsumed mockResolvedValueOnce queues,
+  // so a value queued for a leg that a test never calls cannot leak into the next test.
+  beforeEach(() => { vi.resetAllMocks(); });
 
   it('calls both dense and sparse legs', async () => {
     mockDense.mockResolvedValueOnce({ ok: true, value: [makeChunk('c1', 0.9)] });
@@ -83,6 +85,26 @@ describe('HybridRetriever', () => {
 
     expect(mockDense).toHaveBeenCalledWith(EMBEDDING, expect.any(Number), undefined, 'col-abc');
     expect(mockSparse).toHaveBeenCalledWith('test', expect.any(Number), 'col-abc');
+  });
+
+  it('preserves parentChunkId from both legs (required for parent-child expansion)', async () => {
+    mockDense.mockResolvedValueOnce({
+      ok: true,
+      value: [{ ...makeChunk('child-dense'), parentChunkId: 'parent-1' }, makeChunk('standalone')],
+    });
+    mockSparse.mockResolvedValueOnce({
+      ok: true,
+      value: [{ ...makeChunk('child-sparse'), parentChunkId: 'parent-2' }],
+    });
+
+    const result = await new HybridRetriever().retrieve(EMBEDDING, { topK: 5, queryText: 'q' });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const byId = new Map(result.value.map((c) => [c.id, c]));
+    expect(byId.get('child-dense')?.parentChunkId).toBe('parent-1');
+    expect(byId.get('child-sparse')?.parentChunkId).toBe('parent-2');
+    expect(byId.get('standalone')?.parentChunkId).toBeNull();
   });
 
   it('returns at most topK results', async () => {

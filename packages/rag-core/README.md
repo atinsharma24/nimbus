@@ -1,6 +1,6 @@
 # @nimbus/rag-core
 
-> The RAG pipeline implementations. This is the heart of the system — all AI logic lives here. It has **zero database or HTTP framework imports**, making every component independently testable.
+> The RAG pipeline implementations. This is the heart of the system — all AI logic lives here. It calls the `@nimbus/db` repository package and has no direct SQL/Drizzle queries or HTTP framework imports. Tests replace repository and provider boundaries with mocks or injected fakes.
 
 ---
 
@@ -14,7 +14,7 @@
 | [`src/embedder.ts`](src/embedder.ts) | `OpenAIEmbedder` — text-embedding-3-small, 1536-dim, L2-normalised |
 | [`src/retriever.ts`](src/retriever.ts) | `PgVectorRetriever` — dense cosine similarity search via HNSW index |
 | [`src/hybrid-retriever.ts`](src/hybrid-retriever.ts) | `HybridRetriever` — dense ANN + BM25 full-text merged with Reciprocal Rank Fusion |
-| [`src/reranker.ts`](src/reranker.ts) | `HeuristicReranker` — position-weighted re-scoring of retrieved chunks |
+| [`src/reranker.ts`](src/reranker.ts) | `RetrievalOrderReranker` — preserves retrieval order/scores by default; optional `HeuristicReranker` for compatible cosine scores |
 | [`src/generator.ts`](src/generator.ts) | `GroqGenerator` — llama-3.3-70b-versatile streaming via Web Streams API, multi-turn history |
 | [`src/evaluator.ts`](src/evaluator.ts) | `LLMEvaluator` — LLM-as-judge for faithfulness + relevance scoring [0,1] |
 | [`src/hyde.ts`](src/hyde.ts) | `HyDEExpander` — Hypothetical Document Embeddings (Gao et al. 2022) |
@@ -89,10 +89,10 @@ query string
     │   Sparse: findChunksByFullText (PostgreSQL ts_rank)
     │   Merge:  Reciprocal Rank Fusion (K=60, in-memory)
     │
-    ▼ RetrievedChunk[] (up to topK*3 candidates)
+    ▼ RetrievedChunk[] (up to topK fused results)
     │
-    ▼ HeuristicReranker.rerank(query, chunks)
-    │   score = 0.7×similarity + 0.3×1/(chunkIndex+1)
+    ▼ RetrievalOrderReranker.rerank(query, chunks)
+    │   Keep retrieval order and exact scores; no position bonus
     │   Slice to top 5
     │
     ├── [useParentChild=false] pass chunks as-is
@@ -109,6 +109,8 @@ query string
     ▼ appendCitationsToStream(stream, citations)
       Final SSE event: {"_type":"citations","sources":[...]}
 ```
+
+If retrieval or reranking leaves no chunks, `queryPipeline` returns `PIPELINE_NO_CHUNKS` before document metadata lookup or answer generation. The chat route maps the same condition from either query path to HTTP 422. This does not avoid upstream embedding, HyDE or decomposition calls.
 
 **`QueryOptions`:**
 ```typescript
@@ -127,6 +129,8 @@ interface QueryOptions {
 ### Decomposed Query: `decomposedQueryPipeline(query, options)`
 
 For complex multi-hop questions. Routes through a fan-out retrieval strategy:
+
+Successful branches contribute context even if another branch fails. If no context survives, a branch failure is propagated before considering `PIPELINE_NO_CHUNKS`; only successful-empty processing receives that code. This keeps provider/database outages distinct from an empty document search.
 
 ```
 query

@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
+import { useRemoteData } from './use-remote-data';
+import { LoadError } from './load-error';
 import { toast } from 'sonner';
 import { Layers, FolderOpen, Plus, Loader2, X } from 'lucide-react';
 
@@ -16,33 +18,18 @@ interface CollectionPickerProps {
   refreshTrigger?: number;
 }
 
+const validCollections = (value: { collections: CollectionItem[] }) => Array.isArray(value?.collections) && value.collections.every((c) => c && typeof c.id === 'string' && typeof c.name === 'string');
+
 export function CollectionPicker({ activeId, onSelect, refreshTrigger }: CollectionPickerProps) {
-  const [collections, setCollections] = useState<CollectionItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, setData, loading, error, reload } = useRemoteData('/api/collections', validCollections, refreshTrigger);
+  const collections = data?.collections ?? [];
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [showCreate, setShowCreate] = useState(false);
 
-  const fetchCollections = useCallback(async () => {
-    try {
-      const res = await fetch('/api/collections');
-      if (!res.ok) return;
-      const data = (await res.json()) as { collections: CollectionItem[] };
-      setCollections(data.collections);
-    } catch {
-      // silent
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchCollections();
-  }, [fetchCollections, refreshTrigger]);
-
   const handleCreate = useCallback(async () => {
     const name = newName.trim();
-    if (!name) return;
+    if (!name || creating) return;
     setCreating(true);
     try {
       const res = await fetch('/api/collections', {
@@ -52,7 +39,7 @@ export function CollectionPicker({ activeId, onSelect, refreshTrigger }: Collect
       });
       if (res.ok) {
         const data = (await res.json()) as CollectionItem;
-        setCollections((prev) => [data, ...prev]);
+        setData((prev) => ({ collections: [data, ...(prev?.collections ?? [])] }));
         setNewName('');
         setShowCreate(false);
         onSelect(data.id);
@@ -65,14 +52,15 @@ export function CollectionPicker({ activeId, onSelect, refreshTrigger }: Collect
     } finally {
       setCreating(false);
     }
-  }, [newName, onSelect]);
+  }, [newName, onSelect, creating, setData]);
 
-  if (loading) {
-    return <div className="h-6 w-full rounded-md skeleton" />;
+  if (loading && !data) {
+    return <div role="status" aria-label="Loading collections" className="h-6 w-full rounded-md skeleton" />;
   }
 
   return (
     <div className="space-y-1">
+      {error && <LoadError message="Could not load collections." onRetry={reload} stale={!!data} />}
       {/* All documents */}
       <CollectionButton
         active={activeId === null}
@@ -92,6 +80,7 @@ export function CollectionPicker({ activeId, onSelect, refreshTrigger }: Collect
         />
       ))}
 
+      {!error && collections.length === 0 && <p className="px-2 py-1 text-[10px] text-[var(--color-text-muted)]">No collections yet. All ready documents are available for chat.</p>}
       {/* Create */}
       {showCreate ? (
         <div className="flex gap-1 pt-0.5">
@@ -103,6 +92,9 @@ export function CollectionPicker({ activeId, onSelect, refreshTrigger }: Collect
               if (e.key === 'Enter') handleCreate();
               if (e.key === 'Escape') { setShowCreate(false); setNewName(''); }
             }}
+            aria-label="Collection name"
+            maxLength={100}
+            disabled={creating}
             placeholder="Collection name"
             autoFocus
             className="min-w-0 flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-1 text-xs text-[var(--color-text)] outline-none focus:border-[var(--color-accent)] transition-colors"
@@ -115,6 +107,8 @@ export function CollectionPicker({ activeId, onSelect, refreshTrigger }: Collect
             {creating ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Add'}
           </button>
           <button
+            aria-label="Cancel new collection"
+            disabled={creating}
             onClick={() => { setShowCreate(false); setNewName(''); }}
             className="flex items-center justify-center rounded-md border border-[var(--color-border)] px-2 py-1 text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
           >
@@ -150,6 +144,7 @@ function CollectionButton({
   return (
     <button
       onClick={onClick}
+      aria-pressed={active}
       title={title}
       className={`flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-xs transition-colors ${
         active

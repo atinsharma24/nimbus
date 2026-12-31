@@ -16,12 +16,12 @@
   "dependencies": {
     "@nimbus/config": "workspace:*",
     "dotenv": "^16.4.5",
-    "drizzle-orm": "^0.31.4",
+    "drizzle-orm": "0.45.4",
     "postgres": "^3.4.4"
   },
   "devDependencies": {
-    "@types/node": "^20.14.0",
-    "drizzle-kit": "^0.22.8",
+    "@types/node": "^26",
+    "drizzle-kit": "0.31.11",
     "typescript": "^5.4.5"
   }
 }

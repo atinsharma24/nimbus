@@ -9,20 +9,21 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --config vitest.config.ts"
+    "test": "NIMBUS_LIVE_TESTS=0 vitest run --config vitest.config.ts",
+    "test:live": "NIMBUS_LIVE_TESTS=1 vitest run --config vitest.config.ts __tests__/smoke.test.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.104.1",
+    "@anthropic-ai/sdk": "1.25.0",
     "@nimbus/config": "workspace:*",
     "@nimbus/db": "workspace:*",
     "dotenv": "^16.4.5",
     "gpt-tokenizer": "^2.1.2",
     "groq-sdk": "^0.3.3",
-    "openai": "^4.52.3",
+    "openai": "7.83.0",
     "pdf-parse": "^1.1.1"
   },
   "devDependencies": {
-    "@types/node": "^20.14.0",
+    "@types/node": "^26",
     "@types/pdf-parse": "^1.1.4",
     "typescript": "^5.4.5",
     "vitest": "^1.6.0"

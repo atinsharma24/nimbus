@@ -38,23 +38,22 @@ export function CommandPalette({
   onSwitchTab,
   onUpload,
 }: CommandPaletteProps) {
-  const [documents, setDocuments] = useState<Document[]>([]);
-  const [loadingDocs, setLoadingDocs] = useState(false);
-
-  const fetchDocs = useCallback(async () => {
-    setLoadingDocs(true);
-    try {
-      const res = await fetch('/api/documents');
-      if (!res.ok) return;
-      const data = (await res.json()) as { documents: Document[] };
-      setDocuments(data.documents);
-    } catch { /* silent */ }
-    finally { setLoadingDocs(false); }
-  }, []);
-
+  const [documents, setDocuments] = useState<Document[] | null>(null);
+  const loadingDocs = documents === null;
   useEffect(() => {
-    if (open) fetchDocs();
-  }, [open, fetchDocs]);
+    if (!open) return;
+    const controller = new AbortController();
+    fetch('/api/documents', { signal: controller.signal, cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) throw new Error('Documents unavailable');
+        const data = await response.json() as { documents?: Document[] };
+        if (!Array.isArray(data.documents)) throw new Error('Invalid response');
+        return data.documents;
+      })
+      .then(value => { if (!controller.signal.aborted) setDocuments(value); })
+      .catch(() => { if (!controller.signal.aborted) setDocuments([]); });
+    return () => controller.abort();
+  }, [open]);
 
   const run = useCallback((fn: () => void) => {
     fn();
@@ -153,7 +152,7 @@ export function CommandPalette({
               </CommandGroup>
 
               {/* Documents */}
-              {documents.length > 0 && (
+              {(documents ?? []).length > 0 && (
                 <CommandGroup heading="Documents">
                   {loadingDocs ? (
                     <div className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--color-text-muted)]">
@@ -161,7 +160,7 @@ export function CommandPalette({
                       Loading documents…
                     </div>
                   ) : (
-                    documents.map((doc) => (
+                    (documents ?? []).map((doc) => (
                       <CommandItem
                         key={doc.id}
                         icon={<FileText className="h-3.5 w-3.5" />}

@@ -13,7 +13,7 @@
 5. [Hexagonal Architecture — business logic with no framework imports](#5-hexagonal-architecture--business-logic-with-no-framework-imports)
 6. [Lazy Singleton via Proxy — safe DB connection pooling](#6-lazy-singleton-via-proxy--safe-db-connection-pooling)
 7. [Fail Fast — Zod environment validation](#7-fail-fast--zod-environment-validation)
-8. [Fire-and-Forget — async background tasks](#8-fire-and-forget--async-background-tasks)
+8. [Await within request — ingestion lifetime](#8-await-within-request--ingestion-lifetime)
 
 ---
 
@@ -448,61 +448,29 @@ This preserves the Fail Fast guarantee at runtime while making CI-friendly build
 
 ---
 
-## 8. Fire-and-Forget — async background tasks
+## 8. Await within request — ingestion lifetime
 
-**File:** [`apps/web/app/api/documents/route.ts`](../apps/web/app/api/documents/route.ts)
+### The problem and current pattern
 
-### The problem
-
-Document ingestion (parsing → chunking → embedding → storing) takes 5-30 seconds for a typical PDF. The browser cannot wait that long for an HTTP response — it would appear to hang.
-
-The naive solution is to return a 201 Created only after ingestion completes. The better solution is **fire-and-forget**: return 202 Accepted immediately, run ingestion in the background.
-
-### The pattern
+Detached ingestion can be cut off when a serverless runtime freezes after a response. The current upload route awaits ingestion and returns 201 with `status: "indexed"`; reindex returns 200 after completion. Sources: [`upload:114–122`](../apps/web/app/api/documents/route.ts#L114-L122), [`reindex:90–97`](../apps/web/app/api/documents/[id]/reindex/route.ts#L90-L97).
 
 ```typescript
-// apps/web/app/api/documents/route.ts
-
-// Step 1: Create the DB record (fast, ~5ms)
-const docResult = await createDocument({ filename, mimeType, status: 'pending' });
-
-// Step 2: Start ingestion without awaiting it
-void (async () => {
-  try {
-    await ingestDocument(document.id, buffer, mimeType);
-  } catch (err) {
-    console.error(`[api/documents] Background ingestion error:`, err);
-  }
-})();
-
-// Step 3: Return 202 immediately (ingestion is still running)
-return NextResponse.json({ documentId: document.id, status: 'pending' }, { status: 202 });
+// Condensed from documents/route.ts:114–122; catch branch omitted.
+const result = await ingestDocument(document.id, buffer, mimeType);
+if (!result.ok) return runtimeError(result.error.code);
+return NextResponse.json(
+  { documentId: document.id, filename: document.filename, status: 'indexed' },
+  { status: 201 },
+);
 ```
 
-The `void` keyword satisfies ESLint's `no-floating-promises` rule — it explicitly marks the unawaited promise as intentional. Without `void`, ESLint would flag it as a potential bug (you're dropping a promise that might reject).
+The earlier design used fire-and-forget ingestion and returned 202 with pending status. That design is superseded; its response did not mean indexing completed. Awaiting work keeps it within the request lifetime, but does not make it durable: both routes declare `maxDuration = 60`, and abrupt termination can leave `processing`. Reindex refuses that state with 409. Sources: [`upload:23,114–122`](../apps/web/app/api/documents/route.ts#L23), [`reindex:33,57–62`](../apps/web/app/api/documents/[id]/reindex/route.ts#L33).
 
 ### How the browser tracks progress
 
-Since the server responded with `status: 'pending'`, the browser needs to poll to find out when ingestion finishes. The `DocumentList` component polls `GET /api/documents` every 3 seconds:
+Upload success now reports that the document is indexed; successful reindex updates the local status to indexed. The list still schedules a refresh after 3 seconds while any visible document is pending or processing and no list request is loading. Polling can display progress but cannot recover a stuck job. Sources: [`upload-zone:38–45,69`](../apps/web/app/components/upload-zone.tsx#L38-L45), [`document-list:84–89,109–118`](../apps/web/app/components/document-list.tsx#L84-L89).
 
-```typescript
-// apps/web/app/components/document-list.tsx
-useEffect(() => {
-  const hasActiveProcessing = documents.some(
-    (d) => d.status === 'pending' || d.status === 'processing',
-  );
-  if (!hasActiveProcessing) return;  // no polling if nothing is in-progress
-
-  const interval = setInterval(fetchDocuments, 3000);
-  return () => clearInterval(interval);  // cleanup when component unmounts
-}, [documents, fetchDocuments]);
-```
-
-The poll only runs while there are pending/processing documents. Once all documents reach `indexed` or `failed`, polling stops to avoid unnecessary network requests.
-
-### The production upgrade
-
-For a real production system, the upgrade path would be **WebSockets or webhook callbacks** — the server pushes a notification when ingestion completes instead of the client polling. This reduces latency from "up to 3 seconds after completion" to "immediately". But for a portfolio project, polling is simpler to implement and perfectly functional.
+A durable queue, recovery and retry semantics require a separate architecture decision; changing the browser notification mechanism alone would not provide durability.
 
 ---
 
@@ -518,7 +486,7 @@ The naive approach — buffer everything, persist, *then* stream — would add h
 
 ### The pattern
 
-Wrap the Groq stream in a `TransformStream` that intercepts bytes mid-flight:
+Wrap the Groq stream in a `TransformStream` that intercepts bytes mid-flight. The example below illustrates the pattern; the actual route handles incremental decoding, persistence guards and stream failures: [`chat:131–183`](../apps/web/app/api/chat/route.ts#L131-L183).
 
 ```typescript
 // apps/web/app/api/chat/route.ts
@@ -537,20 +505,21 @@ const interceptor = new TransformStream<Uint8Array, Uint8Array>({
     }
     controller.enqueue(chunk);  // pass through unchanged
   },
-  flush(controller) {
-    // Called after stream closes — fire-and-forget DB write + evaluation
-    void (async () => {
+  async flush() {
+    // Condensed: await side effects before the response stream closes.
+    if (fullAnswer) {
       await createMessage({ conversationId, role: 'assistant', content: fullAnswer });
-      const evalResult = await evaluator.evaluate(query, fullAnswer, topChunks);
-      await updateQueryLog(queryLogId, evalResult);
-    })();
-    controller.terminate();
+    }
+    await updateConversationTimestamp(conversationId);
+    // Optional query-log update and evaluation are also awaited here.
   },
 });
 
 // Pipe: groqStream → interceptor → HTTP response
 return groqStream.pipeThrough(interceptor);
 ```
+
+Source for the condensed completion callback: [`chat:141–171`](../apps/web/app/api/chat/route.ts#L141-L171). Persistence and optional evaluation remain within the response stream lifetime.
 
 The key insight: `controller.enqueue(chunk)` passes each byte to the HTTP response *immediately* — zero buffering delay. The `flush()` callback fires only after the stream is fully consumed, making it the right hook for post-stream side-effects.
 

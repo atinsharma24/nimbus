@@ -22,6 +22,7 @@ function makeChunkRow(overrides: Partial<ChunkWithScore> = {}): ChunkWithScore {
     content: 'Test chunk content',
     chunkIndex: 0,
     embedding: null,
+    parentChunkId: null,
     createdAt: new Date(),
     score: 0.85,
     ...overrides,
@@ -31,7 +32,9 @@ function makeChunkRow(overrides: Partial<ChunkWithScore> = {}): ChunkWithScore {
 const MOCK_EMBEDDING = Array.from({ length: 1536 }, () => 0.01);
 
 describe('PgVectorRetriever', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
+  // resetAllMocks (not clearAllMocks) also drains unconsumed mockResolvedValueOnce queues,
+  // so a value queued for a leg that a test never calls cannot leak into the next test.
+  beforeEach(() => { vi.resetAllMocks(); });
 
   it('retrieve() calls findSimilarChunks with the correct topK', async () => {
     mockFindSimilarChunks.mockResolvedValueOnce({ ok: true, value: [] });
@@ -88,6 +91,23 @@ describe('PgVectorRetriever', () => {
     if (!result.ok) return;
     const scores = result.value.map((c) => c.score);
     expect(scores).toEqual([...scores].sort((a, b) => b - a));
+  });
+
+  it('retrieve() preserves parentChunkId (required for parent-child expansion)', async () => {
+    mockFindSimilarChunks.mockResolvedValueOnce({
+      ok: true,
+      value: [
+        makeChunkRow({ id: 'child', parentChunkId: 'parent-1', score: 0.9 }),
+        makeChunkRow({ id: 'standalone', score: 0.8 }),
+      ],
+    });
+
+    const result = await new PgVectorRetriever().retrieve(MOCK_EMBEDDING, { topK: 5 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.find((c) => c.id === 'child')?.parentChunkId).toBe('parent-1');
+    expect(result.value.find((c) => c.id === 'standalone')?.parentChunkId).toBeNull();
   });
 
   it('retrieve() propagates DB error as Result.error', async () => {

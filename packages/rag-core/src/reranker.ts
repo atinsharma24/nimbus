@@ -1,24 +1,11 @@
 /**
  * @module reranker
- * @description HeuristicReranker — position-aware re-scoring of retrieved chunks.
+ * @description Retrieval-order preservation and optional cosine-position reranking.
  *
- * PATTERN: Strategy — implements the Reranker interface. CrossEncoderReranker
- * (neural, via @xenova/transformers) is a drop-in upgrade that would add ~150ms
- * but improve precision — documented as the upgrade path below.
- *
- * [INTERVIEW ANCHOR] Two-stage retrieval (ANN + rerank) is standard in production RAG.
- * Stage 1 (ANN retrieval): Fast but approximate — cosine similarity is a proxy for
- * relevance, not a guarantee. A chunk matching a query keyword might score lower than
- * an off-topic chunk from a popular section of the document.
- * Stage 2 (Reranker): Slower, more precise — applies a second scoring pass to fix
- * the ordering before the top-K chunks are sent to the LLM.
- * This is identical to how web search engines work: BM25 → Learning-to-Rank.
- *
- * Upgrade path to CrossEncoderReranker:
- *   Replace this class with one that calls a cross-encoder model (e.g.
- *   cross-encoder/ms-marco-MiniLM-L-6-v2 via @xenova/transformers). The model
- *   reads query + chunk together, so relevance scoring is bidirectional. Adds
- *   ~150ms latency (over the 30ms budget) — acceptable as an opt-in premium feature.
+ * Both implementations use the Reranker strategy interface. The default preserves
+ * the retriever's ranking signal; the optional heuristic applies a position prior
+ * only when its caller deliberately supplies compatible cosine scores.
+ * A future model-based reranker would need its own quality and latency evaluation.
  */
 
 import { LATENCY_BUDGET } from '@nimbus/config';
@@ -29,6 +16,25 @@ import type { Reranker } from './interfaces';
 const SIMILARITY_WEIGHT = 0.7;
 const POSITION_WEIGHT = 0.3;
 
+/**
+ * Preserve the retriever's order and exact scores without imposing another scale.
+ * HybridRetriever's raw RRF score is a relative rank signal, not cosine similarity
+ * or a relevance probability. This stage adds no semantic reranking or position prior.
+ */
+export class RetrievalOrderReranker implements Reranker {
+  async rerank(
+    _query: string,
+    chunks: RetrievedChunk[],
+  ): Promise<Result<RetrievedChunk[]>> {
+    return { ok: true, value: [...chunks] };
+  }
+}
+
+/**
+ * Optional experiment for callers explicitly supplying compatible cosine scores.
+ * Its position prior is not compatible with raw RRF scores; no score-kind inference
+ * or normalization is performed here.
+ */
 export class HeuristicReranker implements Reranker {
   /**
    * Re-score retrieved chunks using a weighted combination of:

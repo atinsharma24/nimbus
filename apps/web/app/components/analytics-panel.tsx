@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useRemoteData } from './use-remote-data';
+import { LoadError } from './load-error';
 
 interface AnalyticsData {
   totalQueries: number;
@@ -67,14 +68,14 @@ function DailyBarChart({ data }: { data: Array<{ date: string; count: number }> 
       {days.map((day) => {
         const heightPct = (day.count / max) * 100;
         return (
-          <div key={day.date} className="flex flex-1 flex-col items-center gap-1">
+          <div key={day.date} className="flex h-full flex-1 flex-col justify-end items-center gap-1">
             <div
               className="w-full rounded-t-sm"
               style={{
-                height: `${Math.max(heightPct, 4)}%`,
+                height: `${day.count ? Math.max(heightPct * 0.6, 4) : 0}px`,
                 backgroundColor: 'var(--color-accent)',
                 opacity: 0.7,
-                minHeight: day.count > 0 ? '4px' : '2px',
+                minHeight: day.count > 0 ? '4px' : '0px',
               }}
               title={`${day.count} queries`}
             />
@@ -86,26 +87,10 @@ function DailyBarChart({ data }: { data: Array<{ date: string; count: number }> 
   );
 }
 
+const validAnalytics = (value: AnalyticsData) => typeof value?.totalQueries === 'number' && Array.isArray(value.dailyCounts) && Array.isArray(value.topCitedDocuments) && Array.isArray(value.recentQueries);
+
 export function AnalyticsPanel() {
-  const [data, setData] = useState<AnalyticsData | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const fetchAnalytics = useCallback(async () => {
-    try {
-      const res = await fetch('/api/analytics');
-      if (!res.ok) return;
-      const json = (await res.json()) as AnalyticsData;
-      setData(json);
-    } catch {
-      // silent
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchAnalytics();
-  }, [fetchAnalytics]);
+  const { data, loading, error, reload } = useRemoteData('/api/analytics', validAnalytics);
 
   if (loading) {
     return (
@@ -115,12 +100,8 @@ export function AnalyticsPanel() {
     );
   }
 
-  if (!data) {
-    return (
-      <div className="flex items-center justify-center h-full text-[var(--color-text-muted)] text-sm">
-        Failed to load analytics.
-      </div>
-    );
+  if (error || !data) {
+    return <div className="p-5"><LoadError message="Could not load analytics." onRetry={reload} /></div>;
   }
 
   const hasFaithfulness = data.avgFaithfulness !== null && data.avgFaithfulness >= 0;
@@ -133,7 +114,7 @@ export function AnalyticsPanel() {
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
           Overview
         </h2>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <MetricCard label="Total queries" value={String(data.totalQueries)} />
           <MetricCard
             label="p50 latency"
@@ -142,8 +123,8 @@ export function AnalyticsPanel() {
           />
           <MetricCard
             label="Avg quality"
-            value={hasFaithfulness ? `${Math.round((data.avgFaithfulness! + (data.avgRelevance ?? 0)) / 2 * 100)}%` : '—'}
-            sub="faithfulness + relevance"
+            value={hasFaithfulness && hasRelevance ? `${Math.round((data.avgFaithfulness! + data.avgRelevance!) / 2 * 100)}%` : '—'}
+            sub={hasFaithfulness && hasRelevance ? "faithfulness + relevance" : "Awaiting both quality scores"}
           />
         </div>
       </div>
