@@ -19,7 +19,7 @@ vi.mock('@nimbus/db', () => ({
   getParentChunks: vi.fn(),
   getDocumentsByIds: vi.fn(),
   updateDocumentStatus: vi.fn(),
-  insertChunks: vi.fn(),
+  publishDocumentChunks: vi.fn(),
   createQueryDecomposition: vi.fn(),
 }));
 
@@ -52,7 +52,7 @@ function makeRecordingGenerator() {
         ok: true,
         value: new ReadableStream({
           start(c) {
-            c.enqueue(new TextEncoder().encode('data: ok\n\ndata: [DONE]\n\n'));
+            c.enqueue(new TextEncoder().encode('data: {"type":"delta","text":"ok"}\n\n'));
             c.close();
           },
         }),

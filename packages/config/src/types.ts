@@ -142,3 +142,13 @@ export interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
 }
+
+/** Version 1 SSE payloads. Each data field is one JSON object. */
+export type StreamEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'citations'; sources: CitationSource[] }
+  | { type: 'done' }
+  | { type: 'error'; code: string; message: string };
+export function encodeStreamEvent(event: StreamEvent): Uint8Array {
+  return new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n');
+}

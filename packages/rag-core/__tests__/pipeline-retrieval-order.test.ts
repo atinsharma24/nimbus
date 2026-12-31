@@ -14,7 +14,7 @@ vi.mock('@nimbus/db', () => ({
   getParentChunks: mocks.parents,
   getDocumentsByIds: mocks.documents,
   updateDocumentStatus: vi.fn(),
-  insertChunks: vi.fn(),
+  publishDocumentChunks: vi.fn(),
   createQueryDecomposition: vi.fn(),
 }));
 vi.mock('../src/decomposer', () => ({
@@ -61,7 +61,7 @@ function recordingGenerator() {
       contexts.push(context);
       return { ok: true, value: new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(new TextEncoder().encode('data: answer\n\ndata: [DONE]\n\n'));
+          controller.enqueue(new TextEncoder().encode('data: {"type":"delta","text":"answer"}\n\n'));
           controller.close();
         },
       }) };
@@ -78,7 +78,7 @@ async function expectDeepContext(
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error(result.error.code);
   const body = await new Response(result.value.stream).text();
-  expect(body).toContain('data: answer');
+  expect(body).toContain('"type":"delta","text":"answer"');
   expect(contexts).toHaveLength(1);
   expect(contexts[0]!.map((c) => c.id)).toEqual([
     'deep', 'early-0', 'early-1', 'early-2', 'early-3',

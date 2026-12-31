@@ -21,7 +21,7 @@ import { z } from 'zod';
 import { runtimeError } from '../../../lib/server/runtime-error';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
-import { createDocument, listDocuments, updateDocumentStatus } from '@nimbus/db';
+import { createDocument, documentsWithIndexedContent, updateDocumentStatus } from '@nimbus/db';
 import { ingestDocument } from '@nimbus/rag-core';
 import type { NewDocumentRow } from '@nimbus/db';
 
@@ -33,7 +33,7 @@ const SUPPORTED_MIME_TYPES = ['text/markdown', 'text/plain', 'application/pdf'] 
 // =====================================================================
 
 export async function GET(): Promise<NextResponse> {
-  const result = await listDocuments();
+  const result = await documentsWithIndexedContent();
 
   if (!result.ok) {
     return NextResponse.json({ error: 'Failed to fetch documents' }, { status: 500 });
@@ -42,6 +42,7 @@ export async function GET(): Promise<NextResponse> {
   return NextResponse.json({
     documents: result.value.map((doc) => ({
       id: doc.id,
+      hasIndexedContent: doc.hasIndexedContent,
       filename: doc.filename,
       status: doc.status,
       mimeType: doc.mimeType,

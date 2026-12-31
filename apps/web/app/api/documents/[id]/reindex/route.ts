@@ -26,7 +26,6 @@ import {
   getDocumentRawContent,
   getDocumentById,
   updateDocumentStatus,
-  deleteChunksByDocumentId,
 } from '@nimbus/db';
 import { runtimeError } from '../../../../../lib/server/runtime-error';
 export const runtime = 'nodejs';
@@ -79,13 +78,6 @@ export async function POST(
   const claim = await claimDocumentReindex(id);
   if (!claim.ok) return runtimeError('DB_CLAIM_FAILED');
   if (!claim.value) return NextResponse.json({ error: 'Document is pending or already processing.' }, { status: 409 });
-
-  // 4. Delete existing (possibly partial) chunks
-  const deleteChunksResult = await deleteChunksByDocumentId(id);
-  if (!deleteChunksResult.ok) {
-    await updateDocumentStatus(id, 'failed', 'Unable to clear previous chunks. Retry indexing.');
-    return NextResponse.json({ error: 'Failed to clear existing chunks' }, { status: 500 });
-  }
 
   try {
     const result = await ingestDocument(id, rawContent, mimeType);

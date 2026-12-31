@@ -26,10 +26,9 @@ describe('retry ingestion boundary', () => {
     expect(await response.json()).toMatchObject({ status: 'indexed' });
     expect(io.ingestDocument).toHaveBeenCalledWith('invented', Buffer.from('Invented document'), 'text/plain');
   });
-  it('releases a failed deletion claim into retryable failed status', async () => {
-    io.deleteChunksByDocumentId.mockResolvedValue({ ok: false, error: { code: 'DB_ERROR' } });
-    expect((await request()).status).toBe(500);
-    expect(io.updateDocumentStatus).toHaveBeenCalledWith('invented', 'failed', expect.any(String));
-    expect(io.ingestDocument).not.toHaveBeenCalled();
+  it('does not delete old chunks before embedding succeeds', async () => {
+    io.ingestDocument.mockResolvedValue({ ok: false, error: { code: 'EMBEDDER_API_ERROR' } });
+    expect((await request()).status).toBe(503);
+    expect(io.deleteChunksByDocumentId).not.toHaveBeenCalled();
   });
 });

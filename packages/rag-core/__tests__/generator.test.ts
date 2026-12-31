@@ -103,9 +103,9 @@ describe('GroqGenerator', () => {
     if (!result.ok) return;
 
     const output = await readStream(result.value);
-    expect(output).toContain('data: Hi\n\n');
-    expect(output).toContain('data: !\n\n');
-    expect(output).toContain('data: [DONE]\n\n');
+    expect(output).toContain('data: {"type":"delta","text":"Hi"}\n\n');
+    expect(output).toContain('data: {"type":"delta","text":"!"}\n\n');
+    expect(output).not.toContain('data: {"type":"done"}\n\n');
   });
 
   it('generate() returns Result.error when Groq API throws', async () => {
@@ -182,9 +182,9 @@ describe('AnthropicGenerator', () => {
     if (!result.ok) return;
 
     const output = await readStream(result.value);
-    expect(output).toContain('data: Hi\n\n');
-    expect(output).toContain('data: !\n\n');
-    expect(output).toContain('data: [DONE]\n\n');
+    expect(output).toContain('data: {"type":"delta","text":"Hi"}\n\n');
+    expect(output).toContain('data: {"type":"delta","text":"!"}\n\n');
+    expect(output).not.toContain('data: {"type":"done"}\n\n');
   });
 
   it('generate() ignores non-text-delta Anthropic events', async () => {
@@ -198,7 +198,7 @@ describe('AnthropicGenerator', () => {
     const output = await readStream(result.value);
     // message_delta event from mock should not appear in output
     expect(output).not.toContain('message_delta');
-    expect(output).toContain('data: Token\n\n');
+    expect(output).toContain('data: {"type":"delta","text":"Token"}\n\n');
   });
 
   it('generate() passes system prompt as top-level param, not in messages array', async () => {

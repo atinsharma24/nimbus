@@ -12,7 +12,7 @@ const configured = {
   NODE_ENV: 'production', NIMBUS_DEMO_USER: 'demo',
   NIMBUS_DEMO_PASSWORD: 'synthetic-password-for-tests-only',
 };
-const runtimeConfig = { DATABASE_URL: 'postgresql://fake:fake@localhost/invented', OPENAI_API_KEY: 'synthetic', GROQ_API_KEY: 'synthetic' };
+const runtimeConfig = { AI_PROVIDER: 'groq', DATABASE_URL: 'postgresql://fake:fake@localhost/invented', OPENAI_API_KEY: 'synthetic', GROQ_API_KEY: 'synthetic' };
 const authorized = { Authorization: `Basic ${btoa(`demo:${configured.NIMBUS_DEMO_PASSWORD}`)}` };
 
 // No real credentials, database clients or provider SDKs are loaded here.

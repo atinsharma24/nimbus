@@ -772,3 +772,24 @@ export async function claimDocumentReindex(id: string): Promise<Result<boolean>>
     return { ok: true, value: rows.length === 1 };
   } catch (cause) { return { ok: false, error: { code: 'DB_ERROR', message: 'Reindex claim failed', cause } }; }
 }
+
+/** Publish a complete index atomically; callers have exclusively claimed processing. */
+export async function publishDocumentChunks(id: string, rows: NewChunkRow[]): Promise<Result<void>> {
+  try {
+    if (rows.some(row => row.documentId !== id)) throw new Error('Document mismatch');
+    await db.transaction(async tx => {
+      const locked = await tx.select({ status: documents.status }).from(documents).where(eq(documents.id, id)).for('update');
+      if (locked[0]?.status !== 'processing') throw new Error('Processing claim lost');
+      await tx.delete(chunks).where(eq(chunks.documentId, id));
+      if (rows.length) await tx.insert(chunks).values(rows);
+      await tx.update(documents).set({ status: 'indexed', errorMessage: null, updatedAt: new Date() }).where(eq(documents.id, id));
+    });
+    return { ok: true, value: undefined };
+  } catch (cause) { return { ok: false, error: { code: 'DB_PUBLISH_FAILED', message: 'Index publication failed', cause } }; }
+}
+export async function documentsWithIndexedContent(): Promise<Result<Array<DocumentRow & { hasIndexedContent: boolean }>>> {
+  try {
+    const rows = await db.select({ document: documents, hasIndexedContent: sql<boolean>`exists(select 1 from chunks where chunks.document_id = ${documents.id})` }).from(documents);
+    return { ok: true, value: rows.map(r => ({ ...r.document, hasIndexedContent: r.hasIndexedContent })) };
+  } catch (cause) { return { ok: false, error: { code: 'DB_ERROR', message: 'Document listing failed', cause } }; }
+}

@@ -52,7 +52,7 @@ import { POST } from '../../../apps/web/app/api/chat/route';
 import { ChatStreamParser } from '../../../apps/web/app/components/chat-stream';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
-const streamBody = 'data: answer\n\ndata: [DONE]\n\n';
+const streamBody = 'data: {"type":"delta","text":"answer"}\n\ndata: {"type":"done"}\n\n';
 
 function request(body: Record<string, unknown>): Parameters<typeof POST>[0] {
   return new Request('http://localhost/api/chat', {
@@ -196,10 +196,19 @@ describe('POST /api/chat parent-child option', () => {
     const response = await POST(request({ query: 'synthetic question' }));
     expect(response.status).toBe(200);
     const body = await response.text();
-    expect(body).toContain('event: error');
+    expect(body).toContain('"type":"error"');
     expect(body).toContain('STREAM_INTERRUPTED');
     expect(body).not.toMatch(/PRIVATE PROVIDER BODY|\[DONE\]/);
     expect(mocks.createMessage).toHaveBeenCalledOnce();
+    expect(mocks.updateConversationTimestamp).not.toHaveBeenCalled();
+  });
+
+  it('emits a redacted error instead of done when the assistant turn cannot be saved', async () => {
+    mocks.createMessage.mockResolvedValueOnce({ ok: true, value: {} }).mockResolvedValueOnce({ ok: false, error: { code: 'DB_ERROR' } });
+    const response = await POST(request({ query: 'synthetic question' }));
+    const body = await response.text();
+    expect(body).toContain('DB_MESSAGE_FAILED');
+    expect(body).not.toContain('"type":"done"');
     expect(mocks.updateConversationTimestamp).not.toHaveBeenCalled();
   });
 
@@ -213,12 +222,12 @@ describe('POST /api/chat parent-child option', () => {
     mocks.queryPipeline.mockResolvedValue({ ok: true, value: {
       topChunks: [],
       stream: new ReadableStream<Uint8Array>({ start(controller) {
-        controller.enqueue(new TextEncoder().encode('data: partial answer\n\n'));
+        controller.enqueue(new TextEncoder().encode('data: {"type":"delta","text":"partial answer"}\n\n'));
         controller.close();
       } }),
     } });
     const response = await POST(request({ query: 'synthetic question' }));
-    expect(await response.text()).toBe('data: partial answer\n\n');
+    expect(await response.text()).toContain('STREAM_INTERRUPTED');
     expect(mocks.createMessage).toHaveBeenCalledOnce();
     expect(mocks.createMessage).toHaveBeenCalledWith({
       conversationId, role: 'user', content: 'synthetic question',
@@ -230,7 +239,10 @@ describe('POST /api/chat parent-child option', () => {
 
   it('persists the displayed multiline, JSON, whitespace and Unicode answer at every byte split', async () => {
     const expected = 'first\nsecond{"value":1}\n\n 🪁';
-    const body = 'data: first\nsecond\n\ndata: {"value":1}\n\ndata: \n\n \n\ndata: 🪁\n\ndata: [DONE]\n\ndata: {"_type":"citations","sources":[]}\n\n';
+    const body = [
+      { type: 'delta', text: 'first\nsecond' }, { type: 'delta', text: '{"value":1}' },
+      { type: 'delta', text: '\n\n 🪁' }, { type: 'citations', sources: [] }, { type: 'done' },
+    ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
     const bytes = new TextEncoder().encode(body);
     for (let split = 1; split < bytes.length; split++) {
       vi.clearAllMocks();

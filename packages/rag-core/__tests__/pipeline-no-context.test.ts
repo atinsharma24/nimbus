@@ -8,7 +8,7 @@ vi.mock('@nimbus/db', () => ({
   getParentChunks: vi.fn(),
   getDocumentsByIds: vi.fn(),
   updateDocumentStatus: vi.fn(),
-  insertChunks: vi.fn(),
+  publishDocumentChunks: vi.fn(),
   createQueryDecomposition: vi.fn(),
 }));
 
@@ -57,7 +57,7 @@ function stages(retrieved: RetrievedChunk[], reranked: RetrievedChunk[]) {
     ok: true,
     value: new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new TextEncoder().encode('data: grounded answer\n\ndata: [DONE]\n\n'));
+        controller.enqueue(new TextEncoder().encode('data: {"type":"delta","text":"grounded answer"}\n\n'));
         controller.close();
       },
     }),
@@ -143,8 +143,8 @@ describe('queryPipeline requires document context', () => {
     expect(fake.generate).toHaveBeenCalledWith('question', [chunk], { history: [] });
     expect(result.value.topChunks).toEqual([chunk]);
     const body = await new Response(result.value.stream).text();
-    expect(body).toContain('data: grounded answer\n\ndata: [DONE]\n\n');
-    expect(body).toContain('"_type":"citations"');
+    expect(body).toContain('data: {"type":"delta","text":"grounded answer"}\n\n');
+    expect(body).toContain('"type":"citations"');
     expect(body).toContain('"documentId":"document-1"');
     expect(fetch).not.toHaveBeenCalled();
   });

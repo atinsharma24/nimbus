@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { File } from 'node:buffer';
 
-const io = vi.hoisted(() => ({ createDocument: vi.fn(), listDocuments: vi.fn(), updateDocumentStatus: vi.fn(), ingestDocument: vi.fn() }));
-vi.mock('@nimbus/db', () => ({ createDocument: io.createDocument, listDocuments: io.listDocuments, updateDocumentStatus: io.updateDocumentStatus }));
+const io = vi.hoisted(() => ({ createDocument: vi.fn(), documentsWithIndexedContent: vi.fn(), updateDocumentStatus: vi.fn(), ingestDocument: vi.fn() }));
+vi.mock('@nimbus/db', () => ({ createDocument: io.createDocument, documentsWithIndexedContent: io.documentsWithIndexedContent, updateDocumentStatus: io.updateDocumentStatus }));
 vi.mock('@nimbus/rag-core', () => ({ ingestDocument: io.ingestDocument }));
 import { POST, GET } from '../../../apps/web/app/api/documents/route';
 
@@ -54,7 +54,7 @@ describe('upload completion boundary', () => {
     expect(io.ingestDocument).not.toHaveBeenCalled();
   });
   it('does not expose stored legacy error text', async () => {
-    io.listDocuments.mockResolvedValue({ ok: true, value: [{ id: 'synthetic', filename: 'invented.txt', status: 'failed', errorMessage: 'SECRET', createdAt: new Date(0) }] });
+    io.documentsWithIndexedContent.mockResolvedValue({ ok: true, value: [{ id: 'synthetic', filename: 'invented.txt', status: 'failed', errorMessage: 'SECRET', createdAt: new Date(0) }] });
     const body = await (await GET()).text();
     expect(body).toContain('Check readiness');
     expect(body).not.toContain('SECRET');

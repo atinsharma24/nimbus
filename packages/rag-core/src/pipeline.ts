@@ -19,16 +19,18 @@
 
 import {
   updateDocumentStatus,
-  insertChunks,
+  publishDocumentChunks,
   getDocumentsByIds,
   getParentChunks,
   createQueryDecomposition,
 } from '@nimbus/db';
-import { LATENCY_BUDGET, DEFAULT_TOP_K, RERANKED_TOP_K } from '@nimbus/config';
+import { LATENCY_BUDGET, DEFAULT_TOP_K, RERANKED_TOP_K, encodeStreamEvent } from '@nimbus/config';
 import type { Result, AppError, CitationSource, ConversationMessage, RetrievedChunk } from '@nimbus/config';
 
 import { FixedSizeChunker, ParentChildChunker } from './chunker';
 import { OpenAIEmbedder } from './embedder';
+import { GeminiEmbedder, GeminiGenerator } from './gemini';
+import { encode } from 'gpt-tokenizer';
 import { HybridRetriever } from './hybrid-retriever';
 import { RetrievalOrderReranker } from './reranker';
 import { GroqGenerator, AnthropicGenerator } from './generator';
@@ -39,13 +41,14 @@ import type { Chunker, Embedder, Retriever, Reranker, Generator } from './interf
 
 /**
  * Factory: pick the active LLM generator based on AI_PROVIDER env var.
- * Embeddings always use OpenAI regardless of this setting.
+ * Embeddings use Gemini in Gemini mode and OpenAI for the other providers.
  *
  * [INTERVIEW ANCHOR] The provider abstraction means adding a third provider
  * (Gemini, Mistral, local Ollama) is just a new class + one case here.
  */
 function createGenerator(): Generator {
-  const provider = process.env['AI_PROVIDER'] ?? 'groq';
+  const provider = process.env['AI_PROVIDER'] ?? 'gemini';
+  if (provider === 'gemini') return new GeminiGenerator();
   if (provider === 'anthropic') {
     console.info('[pipeline] Active LLM provider: anthropic');
     return new AnthropicGenerator();
@@ -86,8 +89,9 @@ export async function ingestDocument(
   mimeType: string,
   options?: IngestOptions,
 ): Promise<Result<IngestResult>> {
+  const deadline = Date.now() + 45000;
   const chunker = options?.chunker ?? new FixedSizeChunker();
-  const embedder = options?.embedder ?? new OpenAIEmbedder();
+  const embedder = options?.embedder ?? ((process.env['AI_PROVIDER'] ?? 'gemini') === 'gemini' ? new GeminiEmbedder(deadline) : new OpenAIEmbedder());
 
   if (process.env['NODE_ENV'] === 'development') console.time('[pipeline] ingestDocument');
 
@@ -105,6 +109,7 @@ export async function ingestDocument(
     return fail(parseResult.error);
   }
 
+  if (encode(parseResult.value).length > 8192) return fail({ code: 'INGESTION_TOO_LARGE', message: 'Demo documents are limited to 8192 tokenizer tokens. Split the document.' });
   const chunkResult = chunker.chunk(parseResult.value, documentId);
   if (!chunkResult.ok) {
     if (process.env['NODE_ENV'] === 'development') console.timeEnd('[pipeline] ingestDocument');
@@ -136,14 +141,14 @@ export async function ingestDocument(
     embedding: parentOnlyChunks.some((p) => p.id === chunk.id) ? null : (embeddingMap.get(chunk.id) ?? null),
   }));
 
-  const insertResult = await insertChunks(chunkRows);
+  if (Date.now() >= deadline) return fail({ code: 'INGESTION_TIMEOUT', message: 'Ingestion deadline exceeded' });
+  const insertResult = await publishDocumentChunks(documentId, chunkRows);
   if (!insertResult.ok) {
     if (process.env['NODE_ENV'] === 'development') console.timeEnd('[pipeline] ingestDocument');
     return fail(insertResult.error);
   }
 
-  const indexed = await updateDocumentStatus(documentId, 'indexed');
-  if (!indexed.ok) return indexed;
+
   if (process.env['NODE_ENV'] === 'development') console.timeEnd('[pipeline] ingestDocument');
 
   return { ok: true, value: { documentId, chunksCreated: chunksThatNeedEmbedding.length } };
@@ -190,7 +195,7 @@ export interface QueryResult {
 
 /**
  * Wrap an inner ReadableStream with a trailing citations SSE event.
- * Appended after [DONE], parsed by the client to render source chips.
+ * Emits typed citations before the terminal done event.
  */
 function appendCitationsToStream(
   inner: ReadableStream,
@@ -201,14 +206,16 @@ function appendCitationsToStream(
 
   return new ReadableStream({
     async start(controller) {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        controller.enqueue(value);
-      }
-      const payload = JSON.stringify({ _type: 'citations', sources });
-      controller.enqueue(encoder.encode(`data: ${payload}\n\n`));
-      controller.close();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          controller.enqueue(value);
+        }
+        controller.enqueue(encodeStreamEvent({ type: 'citations', sources }));
+        controller.enqueue(encodeStreamEvent({ type: 'done' }));
+        controller.close();
+      } catch (error) { controller.error(error); }
     },
     cancel() {
       void reader.cancel();
@@ -236,7 +243,7 @@ export async function queryPipeline(
   query: string,
   options?: QueryOptions,
 ): Promise<Result<QueryResult>> {
-  const embedder = options?.embedder ?? new OpenAIEmbedder();
+  const embedder = options?.embedder ?? ((process.env['AI_PROVIDER'] ?? 'gemini') === 'gemini' ? new GeminiEmbedder() : new OpenAIEmbedder());
   const retriever = options?.retriever ?? new HybridRetriever();
   const reranker = options?.reranker ?? new RetrievalOrderReranker();
   const topK = options?.topK ?? DEFAULT_TOP_K;
@@ -396,7 +403,7 @@ export async function decomposedQueryPipeline(
   // Step 2: Fan-out — run retrieval (only, no generation) for each sub-query in parallel
   // We reuse the existing pipeline stages: embed → retrieve → rerank per sub-query
   // Then merge all chunks and generate once with the original query.
-  const embedder = options?.embedder ?? new OpenAIEmbedder();
+  const embedder = options?.embedder ?? ((process.env['AI_PROVIDER'] ?? 'gemini') === 'gemini' ? new GeminiEmbedder() : new OpenAIEmbedder());
   const retriever = options?.retriever ?? new HybridRetriever();
   const reranker = options?.reranker ?? new RetrievalOrderReranker();
   const topK = options?.topK ?? DEFAULT_TOP_K;

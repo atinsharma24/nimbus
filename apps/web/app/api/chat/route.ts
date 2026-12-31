@@ -24,7 +24,7 @@ import { ChatStreamParser } from '../../components/chat-stream';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 import { queryPipeline, decomposedQueryPipeline, LLMEvaluator } from '@nimbus/rag-core';
-import { GROQ_CHAT_MODEL } from '@nimbus/config';
+import { GROQ_CHAT_MODEL, encodeStreamEvent } from '@nimbus/config';
 import {
   createConversation,
   getConversationById,
@@ -66,6 +66,8 @@ async function handleChat(request: NextRequest): Promise<Response> {
   }
 
   const { query, conversationId: incomingConvId, collectionId, useHyde, useDecomposition, useParentChild } = validation.data;
+
+  if ((process.env['AI_PROVIDER'] ?? 'gemini') === 'gemini' && (useHyde || useDecomposition)) return NextResponse.json({ error: 'HyDE and decomposition are unavailable in Gemini mode.' }, { status: 400 });
 
   // 2. Load or create conversation + build history
   let conversationId: string;
@@ -125,7 +127,7 @@ async function handleChat(request: NextRequest): Promise<Response> {
     latencyMs,
     chunkCount: topChunks.length,
     citationCount: Array.from(new Set(topChunks.map((c) => c.documentId))).length,
-    model: process.env['AI_PROVIDER'] === 'anthropic' ? (process.env['ANTHROPIC_MODEL'] ?? 'claude-sonnet-4-6') : GROQ_CHAT_MODEL,
+    model: (process.env['AI_PROVIDER'] ?? 'gemini') === 'gemini' ? (process.env['GEMINI_MODEL'] ?? 'gemini-3.5-flash-lite') : process.env['AI_PROVIDER'] === 'anthropic' ? (process.env['ANTHROPIC_MODEL'] ?? 'claude-sonnet-4-6') : GROQ_CHAT_MODEL,
   });
   const logId = logResult.ok ? logResult.value.id : null;
 
@@ -134,32 +136,34 @@ async function handleChat(request: NextRequest): Promise<Response> {
   let streamFailed = false;
   const decoder = new TextDecoder();
   const parser = new ChatStreamParser();
-  const collectText = (text: string, end = false) => {
+  const collectText = (text: string, controller: TransformStreamDefaultController<Uint8Array>, end = false) => {
     for (const event of parser.feed(text, end)) {
-      if (event.type === 'text') assistantContent += event.text;
+      if (event.type === 'text') { assistantContent += event.text; controller.enqueue(encodeStreamEvent({ type: 'delta', text: event.text })); }
+      if (event.type === 'citations') controller.enqueue(encodeStreamEvent({ type: 'citations', sources: event.sources }));
       if (event.type === 'error') streamFailed = true;
     }
   };
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      collectText(decoder.decode(chunk, { stream: true }));
-      controller.enqueue(chunk);
+      collectText(decoder.decode(chunk, { stream: true }), controller);
     },
-    async flush() {
-      collectText(decoder.decode(), true);
-      if (streamFailed || !parser.done) return;
+    async flush(controller) {
+      collectText(decoder.decode(), controller, true);
+      if (streamFailed || !parser.done) { controller.enqueue(encodeStreamEvent({ type: 'error', code: 'STREAM_INTERRUPTED', message: 'Answer interrupted. Retry the question.' })); return; }
 
       // Persist assistant message
       if (assistantContent) {
-        await createMessage({ conversationId, role: 'assistant', content: assistantContent });
+        const saved = await createMessage({ conversationId, role: 'assistant', content: assistantContent });
+        if (!saved.ok) { controller.enqueue(encodeStreamEvent({ type: 'error', code: 'DB_MESSAGE_FAILED', message: 'Answer could not be saved. Retry the question.' })); return; }
       }
       await updateConversationTimestamp(conversationId);
+      controller.enqueue(encodeStreamEvent({ type: 'done' }));
 
       // Keep persistence and optional evaluation within the response stream lifetime.
       if (logId && assistantContent) {
         await updateQueryLog(logId, { answer: assistantContent });
-        if (process.env['GROQ_API_KEY']) {
+        if ((process.env['AI_PROVIDER'] ?? 'gemini') !== 'gemini' && process.env['GROQ_API_KEY']) {
           try {
             const scores = await new LLMEvaluator().evaluate(query, assistantContent, topChunks);
             await updateQueryLog(logId, {
@@ -179,7 +183,7 @@ async function handleChat(request: NextRequest): Promise<Response> {
     streamFailed = true;
     const writer = writable.getWriter();
     try {
-      await writer.write(new TextEncoder().encode('event: error\ndata: {"code":"STREAM_INTERRUPTED","error":"Answer interrupted. Check provider access and retry."}\n\n'));
+      await writer.write(encodeStreamEvent({ type: 'error', code: 'STREAM_INTERRUPTED', message: 'Answer interrupted. Check provider access and retry.' }));
       await writer.close();
     } finally { writer.releaseLock(); }
   }).catch(() => { /* Client disconnected; no raw provider error is logged. */ });
@@ -187,6 +191,7 @@ async function handleChat(request: NextRequest): Promise<Response> {
   return new Response(readable, {
     headers: {
       'Content-Type': 'text/event-stream',
+      'X-Nimbus-Stream-Version': '1',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
       'X-Pipeline-Latency-Ms': String(latencyMs),
