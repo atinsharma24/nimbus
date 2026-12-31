@@ -1,5 +1,4 @@
 /** Explicit opt-in; no providers and no fallback to an inherited DATABASE_URL. */
-import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 const target = process.env['NIMBUS_TEST_DATABASE_URL'];
@@ -7,7 +6,7 @@ if (process.env['NIMBUS_TEST_PGVECTOR'] !== '1' || !target) throw new Error('Dis
 const url = new URL(target);
 if (url.hostname !== '127.0.0.1' || url.port !== '55439' || url.pathname !== '/nimbus_demo') throw new Error('Only the dedicated disposable DB target is permitted');
 process.env['DATABASE_URL'] = target;
-const { db, createDocument, claimDocumentReindex, publishDocumentChunks, getDocumentWithChunkCount, getDocumentById, deleteDocument, findSimilarChunks, findChunksByFullText } = await import('@nimbus/db');
+const { sql, db, createDocument, claimDocumentReindex, publishDocumentChunks, getDocumentWithChunkCount, getDocumentById, deleteDocument, findSimilarChunks, findChunksByFullText } = await import('@nimbus/db');
 const ids: string[] = [];
 const embedding = [1, ...Array(1535).fill(0)];
 async function document() {
