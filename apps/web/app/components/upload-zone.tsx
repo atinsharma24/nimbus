@@ -6,7 +6,7 @@ import { uploadMime } from './chat-stream';
 
 interface UploadZoneProps {
   onUploadComplete?: () => void;
-  inputRef?: React.RefObject<HTMLInputElement>;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 export function UploadZone({ onUploadComplete, inputRef: externalRef }: UploadZoneProps) {
