@@ -42,6 +42,7 @@ export function CommandPalette({
   const [loadingDocs, setLoadingDocs] = useState(false);
 
   const fetchDocs = useCallback(async () => {
+    await Promise.resolve();
     setLoadingDocs(true);
     try {
       const res = await fetch('/api/documents');

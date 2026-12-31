@@ -3,7 +3,7 @@ export const dynamic = 'force-dynamic';
 
 // Protected by the same access boundary as every data API; no credentials returned.
 export async function GET() {
-  const provider = process.env['AI_PROVIDER'] ?? 'groq';
+  const provider = process.env['AI_PROVIDER'] ?? 'gemini';
   const gemini = provider === 'gemini';
   const groqAvailable = Boolean(process.env['GROQ_API_KEY']?.trim());
   return NextResponse.json({

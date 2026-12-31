@@ -12,8 +12,9 @@ export function useRemoteData<T>(url: string, validate: (value: T) => boolean, r
   const reload = useCallback(() => setRevision((n) => n + 1), []);
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) { setLoading(true); setError(null); }
+    });
     fetchJson<T>(url, controller.signal).then((value) => {
       if (!validate(value)) throw new Error('Unexpected server response. Please try again.');
       if (!controller.signal.aborted) setData(value);

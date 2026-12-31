@@ -1,16 +1,15 @@
 'use client';
 
 import { useTheme } from 'next-themes';
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { Sun, Moon, Monitor } from 'lucide-react';
+
+const subscribe = () => () => {};
 
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
-  const [mounted, setMounted] = useState(false);
-
-  // Avoid hydration mismatch
-  useEffect(() => setMounted(true), []);
-  if (!mounted) return <div className="h-7 w-7" />;
+  const mounted = useSyncExternalStore(subscribe, () => true, () => false);
+  if (!mounted) return <div className="h-11 w-11" />;
 
   const cycle = () => {
     if (theme === 'dark') setTheme('light');
@@ -24,7 +23,7 @@ export function ThemeToggle() {
     <button
       onClick={cycle}
       title={`${label} — click to cycle`}
-      className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+      className="flex h-11 w-11 items-center justify-center rounded-md text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
     >
       {theme === 'dark' ? (
         <Moon className="h-4 w-4" />
